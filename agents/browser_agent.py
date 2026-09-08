@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import re
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote_plus
+from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 
+from core.contracts import AgentResult, HttpResponse, ProcessExit, SystemQuery
 from core.security import log_action
 
 HEADERS = {
@@ -34,54 +35,127 @@ class BrowserAgent:
 
     def web_search(self, query: str, num_results: int = 5) -> Dict[str, Any]:
         """
-        Performs a live web search using DuckDuckGo html search endpoint
-        and parses result titles, links, and snippets.
+        Performs a live web search using DuckDuckGo and parses result titles,
+        links, and snippets.
+
+        Tries the `html.` endpoint first, then falls back to the `lite.` one.
+        Under load DuckDuckGo answers the html endpoint with HTTP 202 and an
+        anomaly-challenge page instead of results, so a parse that yields
+        nothing is treated as a failed search, not an empty one.
         """
         encoded = quote_plus(query)
-        url = f"https://html.duckduckgo.com/html/?q={encoded}"
+        endpoints = (
+            ("https://html.duckduckgo.com/html/?q=" + encoded, self._parse_ddg_html),
+            ("https://lite.duckduckgo.com/lite/?q=" + encoded, self._parse_ddg_lite),
+        )
 
+        last_error: Optional[str] = None
+
+        for url, parser in endpoints:
+            try:
+                with httpx.Client(headers=HEADERS, timeout=8.0, follow_redirects=True) as client:
+                    resp = client.get(url)
+            except Exception as e:
+                last_error = f"WEB_SEARCH_ERROR: {e}"
+                continue
+
+            if resp.status_code != 200:
+                # 202 = DuckDuckGo rate-limit / anomaly challenge.
+                last_error = f"WEB_SEARCH_HTTP_{resp.status_code}"
+                continue
+
+            results = parser(resp.text, num_results)
+            if results:
+                log_action("web_search", query, 1, "success", self.name,
+                           {"results_count": len(results)})
+                return AgentResult.ok(
+                    f"✓ Found {len(results)} web search results for '{query}'.",
+                    evidence=HttpResponse(status=resp.status_code, url=str(resp.url)),
+                    data={
+                        "query": query,
+                        "result_count": len(results),
+                        "results": results,
+                    },
+                ).as_dict()
+
+            last_error = "WEB_SEARCH_NO_RESULTS"
+
+        log_action("web_search", query, 1, "failed", self.name, {"error": last_error})
+        return AgentResult.failed(
+            (
+                f"❌ Web search for '{query}' returned no results "
+                f"({last_error}). DuckDuckGo may be rate-limiting this machine."
+            ),
+            error=last_error or "WEB_SEARCH_NO_RESULTS",
+            data={"query": query, "result_count": 0, "results": []},
+        ).as_dict()
+
+    @staticmethod
+    def _parse_ddg_html(html: str, num_results: int) -> List[Dict[str, str]]:
+        """Parses the `html.duckduckgo.com` result layout.
+
+        Every `get_text` here passes an explicit `" "` separator. Without it
+        BeautifulSoup joins the text of each child element with nothing between,
+        and DuckDuckGo wraps every matched search term in `<b>` — so
+        "the distance in kilometres between Los-angeles and France" came back as
+        "thedistancein kilometres betweenLos-angelesandFrance". Unreadable on
+        screen, and worse read aloud.
+        """
+        soup = BeautifulSoup(html, "html.parser")
         results: List[Dict[str, str]] = []
+        for a in soup.select(".result__body")[:num_results]:
+            title_elem = a.select_one(".result__title")
+            snippet_elem = a.select_one(".result__snippet")
+            link_elem = a.select_one(".result__url")
 
-        try:
-            with httpx.Client(headers=HEADERS, timeout=8.0, follow_redirects=True) as client:
-                resp = client.get(url)
-                if resp.status_code == 200:
-                    soup = BeautifulSoup(resp.text, "html.parser")
-                    for a in soup.select(".result__body")[:num_results]:
-                        title_elem = a.select_one(".result__title")
-                        snippet_elem = a.select_one(".result__snippet")
-                        link_elem = a.select_one(".result__url")
+            title = title_elem.get_text(" ", strip=True) if title_elem else "No title"
+            snippet = snippet_elem.get_text(" ", strip=True) if snippet_elem else ""
+            link = link_elem.get_text(" ", strip=True) if link_elem else ""
 
-                        title = title_elem.get_text(strip=True) if title_elem else "No title"
-                        snippet = snippet_elem.get_text(strip=True) if snippet_elem else ""
-                        link = link_elem.get_text(strip=True) if link_elem else ""
+            if title and snippet:
+                results.append({"title": title, "snippet": snippet, "url": link})
+        return results
 
-                        if title and snippet:
-                            results.append({
-                                "title": title,
-                                "snippet": snippet,
-                                "url": link,
-                            })
-        except Exception as e:
-            log_action("web_search", query, 1, "failed", self.name, {"error": str(e)})
-            return {
-                "success": False,
-                "query": query,
-                "result_count": 0,
-                "results": [],
-                "error": f"WEB_SEARCH_ERROR: {e}",
-                "message": f"❌ Web search for '{query}' failed due to network/rate-limit error: {e}",
-            }
+    @staticmethod
+    def _unwrap_ddg_redirect(href: str) -> str:
+        """Turns `//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com` into the real URL.
 
-        log_action("web_search", query, 1, "success", self.name, {"results_count": len(results)})
+        The lite endpoint wraps every result in a redirect, so the raw href is
+        useless as a citation.
+        """
+        if not href:
+            return ""
+        if "uddg=" in href:
+            try:
+                target = parse_qs(urlparse(href if "//" not in href[:2] else "https:" + href).query).get("uddg")
+                if target and target[0]:
+                    return unquote(target[0])
+            except Exception:
+                pass
+        if href.startswith("//"):
+            return "https:" + href
+        return href
 
-        return {
-            "success": True,
-            "query": query,
-            "result_count": len(results),
-            "results": results,
-            "message": f"✓ Found {len(results)} web search results for '{query}'.",
-        }
+    @staticmethod
+    def _parse_ddg_lite(html: str, num_results: int) -> List[Dict[str, str]]:
+        """Parses the `lite.duckduckgo.com` table layout (title row + snippet row)."""
+        soup = BeautifulSoup(html, "html.parser")
+        results: List[Dict[str, str]] = []
+        for link in soup.select("a.result-link")[:num_results]:
+            title = link.get_text(" ", strip=True)
+            url = BrowserAgent._unwrap_ddg_redirect(link.get("href", ""))
+
+            snippet = ""
+            row = link.find_parent("tr")
+            snippet_row = row.find_next_sibling("tr") if row else None
+            if snippet_row:
+                snippet_cell = snippet_row.select_one(".result-snippet")
+                if snippet_cell:
+                    snippet = snippet_cell.get_text(" ", strip=True)
+
+            if title and snippet:
+                results.append({"title": title, "snippet": snippet, "url": url})
+        return results
 
     def fetch_webpage_content(self, url: str, max_chars: int = 3000) -> Dict[str, Any]:
         """
@@ -95,7 +169,7 @@ class BrowserAgent:
             with httpx.Client(headers=HEADERS, timeout=10.0, follow_redirects=True) as client:
                 resp = client.get(url)
                 if resp.status_code != 200:
-                    return {"success": False, "error": f"HTTP status {resp.status_code}"}
+                    return AgentResult.failed(f"HTTP status {resp.status_code}", error=f"HTTP_{resp.status_code}").as_dict()
 
                 soup = BeautifulSoup(resp.text, "html.parser")
 
@@ -111,16 +185,18 @@ class BrowserAgent:
 
                 log_action("read_webpage", url, 1, "success", self.name, {"char_count": len(text)})
 
-                return {
-                    "success": True,
-                    "url": url,
-                    "title": title,
-                    "content": text[:max_chars],
-                    "total_chars": len(text),
-                    "message": f"✓ Fetched page '{title}' ({len(text)} chars).",
-                }
+                return AgentResult.ok(
+                    f"✓ Fetched page '{title}' ({len(text)} chars).",
+                    evidence=HttpResponse(status=resp.status_code, url=str(resp.url)),
+                    data={
+                        "url": url,
+                        "title": title,
+                        "content": text[:max_chars],
+                        "total_chars": len(text),
+                    },
+                ).as_dict()
         except Exception as e:
-            return {"success": False, "error": f"Failed to fetch {url}: {e}"}
+            return AgentResult.failed(f"Failed to fetch {url}: {e}", error="PAGE_FETCH_FAILED").as_dict()
 
     def extract_webpage_markdown(self, url: str) -> Dict[str, Any]:
         """Fetches target web page and converts HTML structure into clean Markdown."""
@@ -137,13 +213,13 @@ class BrowserAgent:
         markdown += "\n\n".join(paragraphs[:30])
 
         log_action("extract_webpage_markdown", url, 1, "success", self.name)
-        return {
-            "success": True,
-            "url": url,
-            "title": title,
-            "markdown_content": markdown,
-            "message": f"✓ Extracted Markdown representation for '{title}'.",
-        }
+        return AgentResult.ok(
+            f"✓ Extracted Markdown representation for '{title}'.",
+            # The fetch it is built on carries the real proof; reuse it rather
+            # than inventing a second, weaker witness for the same round trip.
+            evidence=HttpResponse(status=200, url=url),
+            data={"url": url, "title": title, "markdown_content": markdown},
+        ).as_dict()
 
     def research_topic(self, topic: str) -> Dict[str, Any]:
         """
@@ -154,7 +230,7 @@ class BrowserAgent:
         results = search_res.get("results", [])
 
         if not results:
-            return {"success": False, "error": f"No web information found for '{topic}'."}
+            return AgentResult.failed(f"No web information found for '{topic}'.", error="NO_RESEARCH_RESULTS").as_dict()
 
         summary_points = []
         for idx, r in enumerate(results, 1):
@@ -164,13 +240,17 @@ class BrowserAgent:
 
         log_action("research_topic", topic, 1, "success", self.name, {"sources": len(results)})
 
-        return {
-            "success": True,
-            "topic": topic,
-            "sources_consulted": len(results),
-            "report": report,
-            "message": f"✓ Synthesised research report on '{topic}' from {len(results)} sources.",
-        }
+        return AgentResult.ok(
+            f"✓ Synthesised research report on '{topic}' from {len(results)} sources.",
+            evidence=SystemQuery(
+                source="web search results", detail=f"{len(results)} sources"
+            ),
+            data={
+                "topic": topic,
+                "sources_consulted": len(results),
+                "report": report,
+            },
+        ).as_dict()
 
     def deep_research_and_scrape(self, query: str, num_results: int = 3) -> Dict[str, Any]:
         """
@@ -181,7 +261,7 @@ class BrowserAgent:
         results = search_res.get("results", [])
 
         if not results:
-            return {"success": False, "error": f"No search results found for '{query}'."}
+            return AgentResult.failed(f"No search results found for '{query}'.", error="NO_SEARCH_RESULTS").as_dict()
 
         scraped_sources = []
         for r in results[:num_results]:
@@ -209,13 +289,17 @@ class BrowserAgent:
 
         log_action("deep_research_and_scrape", query, 1, "success", self.name, {"sources_scraped": sources_count})
 
-        return {
-            "success": True,
-            "query": query,
-            "sources_scraped": sources_count,
-            "report": synthesis,
-            "message": f"✓ Deep research completed for '{query}'. Scraped {sources_count} top web pages.",
-        }
+        return AgentResult.ok(
+            f"✓ Deep research completed for '{query}'. Scraped {sources_count} top web pages.",
+            evidence=SystemQuery(
+                source="scraped web pages", detail=f"{sources_count} pages"
+            ),
+            data={
+                "query": query,
+                "sources_scraped": sources_count,
+                "report": synthesis,
+            },
+        ).as_dict()
 
     def open_app_or_website(self, target_name: str) -> Dict[str, Any]:
         """
@@ -228,14 +312,28 @@ class BrowserAgent:
         # Direct explicit web URLs pass through directly
         if target.startswith("http://") or target.startswith("https://") or (("." in target) and (not target.endswith(".exe"))):
             url = target if target.startswith("http") else f"https://{target}"
-            webbrowser.open(url)
+            # `webbrowser.open` returns whether a browser was successfully
+            # launched. That return value was discarded and success reported
+            # regardless — on a machine with no browser registered, "✓ Opened Web
+            # URL" was printed for a window that never appeared.
+            launched = webbrowser.open(url)
+            if not launched:
+                log_action("open_website", url, 1, "failure", self.name)
+                return AgentResult.failed(
+                    f"I couldn't open a browser for {url} — no browser is "
+                    f"registered to handle it.",
+                    error="BROWSER_LAUNCH_FAILED",
+                    data={"target": target_name, "url": url},
+                ).as_dict()
+
             log_action("open_website", url, 1, "success", self.name)
-            return {
-                "success": True,
-                "target": target_name,
-                "url": url,
-                "message": f"✓ Opened Web URL ({url}).",
-            }
+            return AgentResult.ok(
+                f"✓ Opened Web URL ({url}).",
+                evidence=ProcessExit(
+                    command=f"webbrowser.open({url})", returncode=0
+                ),
+                data={"target": target_name, "url": url},
+            ).as_dict()
 
         # Check Local App First via ComputerAgent
         from agents.computer_agent import ComputerAgent
