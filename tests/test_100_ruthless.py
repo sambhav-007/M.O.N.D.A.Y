@@ -18,9 +18,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.planner import MasterPlanner
+from core.planner import MasterPlanner, TriModelCognitiveEngine
 from core.security import evaluate_action_permission, classify_action_risk
-from core.task_dag_engine import TaskDAGEngine
+from core.multi_step import run_steps, split_compound
 from core.tool_registry import ToolRegistry
 from agents.computer_agent import ComputerAgent
 from agents.comms_agent import CommunicationAgent
@@ -41,9 +41,26 @@ from ml.xai_explainer import explain_command_intent
 
 class TestRuthlessAdversarialSuite:
 
+    @pytest.fixture(scope="class")
+    def _shared_planner(self):
+        """One planner for the class.
+
+        This fixture was function-scoped, so all ~106 tests below built their own
+        MasterPlanner — each one loading the ML pipelines from scratch and
+        starting its own AutonomyDaemon thread. That was the majority of the
+        suite's runtime and left a hundred daemon threads running. Construction
+        is what is being shared; per-test state is reset below, which is the same
+        arrangement test_tier2_gate.py uses.
+        """
+        return MasterPlanner()
+
     @pytest.fixture(autouse=True)
-    def setup_planner(self):
-        self.planner = MasterPlanner()
+    def setup_planner(self, _shared_planner):
+        self.planner = _shared_planner
+        # No test may inherit another's half-finished conversation.
+        _shared_planner.pending_clarification = None
+        yield
+        _shared_planner.pending_clarification = None
 
     # ── Category 1: Security Risk Gating & Adversarial Inputs (15 Tests) ─────────
 
@@ -128,36 +145,38 @@ class TestRuthlessAdversarialSuite:
         res = self.planner.process_command("📁🧹 Desktop clean up 🚀")
         assert "execution_result" in res
 
-    def test_adversarial_negative_volume_setting(self):
+    def test_adversarial_negative_volume_setting(self, fake_powershell):
         """Verifies ComputerAgent handles negative volume input safely."""
         comp = self.planner.computer_agent
         res = comp.set_system_volume(-50)
         assert "success" in res
+        # Clamped to 0 before it reached the shell, not passed through negative.
+        assert "1..0 " in fake_powershell.last_command or "1..0}" in fake_powershell.last_command \
+            or "1..0 |" in fake_powershell.last_command
 
-    # ── Category 2: Task DAG Engine & Core Systems (15 Tests) ────────────────────
+    # ── Category 2: Multi-step execution & Core Systems ─────────────────────────
+    # `TaskDAGEngine` was deleted on 2026-08-18 (ROADMAP Phase 10). These four
+    # are its tests, rewritten against `core/multi_step.py`. The fifth —
+    # `test_task_dag_engine_execute_dag`, which asserted `success is True` for
+    # "search python news and then summarize notes" — is further down and is
+    # the reason the defect survived: it did not check that anything happened,
+    # only that the engine claimed it had.
 
-    def test_dag_engine_is_multi_step_goal_positive(self):
-        """Verifies multi-step compound prompt detection."""
-        dag = TaskDAGEngine(self.planner)
-        assert dag.is_multi_step_goal("search AI news and then summarize and save output") is True
+    def test_multi_step_splits_a_compound_command(self):
+        """An explicit sequencing connective means more than one step."""
+        assert len(split_compound("search AI news and then summarize the results")) == 2
 
-    def test_dag_engine_is_multi_step_goal_negative(self):
+    def test_multi_step_leaves_a_single_command_alone(self):
         """Verifies single-step prompt detection."""
-        dag = TaskDAGEngine(self.planner)
-        assert dag.is_multi_step_goal("what is the weather") is False
+        assert split_compound("what is the weather") == ["what is the weather"]
 
-    def test_dag_engine_build_dag_node_count(self):
-        """Verifies DAG node creation count matches compound steps."""
-        dag = TaskDAGEngine(self.planner)
-        nodes = dag.parse_command_to_dag("organize downloads and then search news and save report")
-        assert len(nodes) >= 2
+    def test_multi_step_does_not_split_on_a_bare_and(self):
+        """`remember milk and eggs` is one command containing a conjunction."""
+        assert split_compound("remember milk and eggs") == ["remember milk and eggs"]
 
-    def test_dag_engine_topological_execution_order(self):
-        """Verifies step indices increase monotonically."""
-        dag = TaskDAGEngine(self.planner)
-        nodes = dag.parse_command_to_dag("search tech news and then summarize notes and save file")
-        step_indices = [n.step_id for n in nodes]
-        assert step_indices == sorted(step_indices)
+    def test_multi_step_preserves_the_order_it_was_asked_in(self):
+        steps = split_compound("organize downloads and then tell me the time")
+        assert steps == ["organize downloads", "tell me the time"]
 
     def test_tool_registry_singleton_instance(self):
         """Verifies ToolRegistry registration retains tools."""
@@ -318,10 +337,22 @@ class TestRuthlessAdversarialSuite:
     # ── Category 4: Worker Agents Exhaustive Verification (20 Tests) ──────────────
 
     def test_agent_computer_get_system_volume(self):
-        """Verifies volume query method."""
+        """Verifies the volume query reports honestly.
+
+        This used to assert `success is True`, which only held because the
+        fallback returned a hardcoded `volume: 50` as though it were a reading —
+        and the fallback was the only path that ever ran, since
+        `Win32_AudioDevice` exposes no `Volume` property. Either outcome is fine
+        now; what must not happen is a success carrying an invented number.
+        """
         comp = self.planner.computer_agent
         res = comp.get_system_volume()
-        assert res.get("success") is True
+        if res.get("success"):
+            assert res.get("evidence"), "a volume reading must say where it came from"
+            assert isinstance(res.get("volume"), int)
+        else:
+            assert res.get("error") == "VOLUME_READ_UNSUPPORTED"
+            assert "volume" not in res, "a failed read must not report a number"
 
     def test_agent_computer_battery_status(self):
         """Verifies battery status query."""
@@ -360,17 +391,34 @@ class TestRuthlessAdversarialSuite:
         res = browser.fetch_webpage_content("https://invalid_domain_name_123456789.org")
         assert res.get("success") is False
 
+    @pytest.mark.network
     def test_agent_browser_research_topic(self):
-        """Verifies browser research synthesis."""
+        """Verifies browser research synthesis.
+
+        NO CASSETTE YET — DuckDuckGo was returning nothing for this machine on
+        2026-08-08 (the rate-limiting the README documents), and a cassette
+        recorded from a challenge page would assert that the rate limit still
+        applies. Record with `-m network --record-mode=once` once DDG cooperates.
+        """
         browser = self.planner.browser_agent
         res = browser.research_topic("Python")
         assert res.get("success") is True
 
     def test_agent_comms_read_latest_email(self):
-        """Verifies reading latest email status."""
+        """Verifies the inbox reader does not invent an answer.
+
+        This used to assert `success is True`, which held only because the
+        no-credentials branch returned "✓ Inbox check complete: 0 unread
+        messages." — a statement about the user's mailbox made without opening
+        it. Without Gmail configured the honest answer is NOT_CONFIGURED.
+        """
         comms = self.planner.comms_agent
         res = comms.read_latest_email()
-        assert res.get("success") is True
+        if res.get("success"):
+            assert res.get("evidence"), "a real inbox read must be witnessed"
+        else:
+            assert res.get("error") in {"NOT_CONFIGURED", "GMAIL_READ_FAILED"}
+            assert "0 unread" not in res.get("message", "")
 
     def test_agent_comms_list_contacts(self):
         """Verifies contact list resolution."""
@@ -394,22 +442,36 @@ class TestRuthlessAdversarialSuite:
         assert len(res.get("suggestions", [])) > 0
 
     def test_agent_coder_generate_script_system_info(self):
-        """Verifies coder agent script generation for system info."""
+        """Unsupported domains must fail honestly, not fabricate a compiled plugin."""
         coder = CoderAgent()
         res = coder.generate_and_execute_script("system info query")
+        assert res.get("success") is False
+        assert "not sure how to do that yet" in res.get("message", "")
+
+    def test_agent_coder_generate_script_supported_domain(self):
+        """A domain with a real implementation still executes."""
+        coder = CoderAgent()
+        res = coder.generate_and_execute_script("create a desktop folder")
         assert res.get("success") is True
+        assert res.get("domain") == "desktop_folder"
 
     def test_agent_coder_filesystem_search(self):
-        """Verifies coder agent filesystem traversal."""
+        """Unsupported filesystem tasks report honestly instead of faking success."""
         coder = CoderAgent()
         res = coder.execute_filesystem_task("find txt files")
-        assert res.get("success") is True
+        assert res.get("success") is False
+        assert "not sure how to do that yet" in res.get("message", "")
 
     def test_agent_audio_stop_meeting_recording(self):
-        """Verifies audio summarizer meeting stop."""
+        """Verifies stopping a meeting recording refuses honestly.
+
+        There is no audio capture anywhere in this repo, so there is never a
+        recording to stop. This used to assert `success is True`.
+        """
         audio = AudioSummarizerAgent()
         res = audio.stop_meeting_recording_and_summarize()
-        assert res.get("success") is True
+        assert res.get("success") is False
+        assert res.get("error") == "NOT_IMPLEMENTED"
 
     def test_agent_audio_summarize_notes(self):
         """Verifies audio summarizer file notes processing."""
@@ -424,24 +486,40 @@ class TestRuthlessAdversarialSuite:
         voice.set_voice_enabled(True)
         assert voice.enable_voice is True
 
+    @pytest.mark.vcr
     def test_agent_public_api_fetch_weather(self):
         """Verifies Open-Meteo weather API call."""
         api_agent = PublicApiAgent()
         res = api_agent.get_weather("London")
         assert res.get("success") is True
 
+    @pytest.mark.vcr
     def test_agent_public_api_fetch_crypto(self):
         """Verifies CoinGecko crypto API call."""
         api_agent = PublicApiAgent()
         res = api_agent.get_crypto_prices("bitcoin")
         assert res.get("success") is True
 
+    @pytest.mark.network
     def test_agent_public_api_fetch_iss_location(self):
-        """Verifies ISS location API call."""
+        """Verifies ISS location API call.
+
+        NO CASSETTE YET. `api.open-notify.org` was unreachable on 2026-08-08 when
+        the rest of these were recorded, and a cassette recorded from a timeout
+        pins the timeout rather than the parsing. Record it the next time the
+        host answers:
+
+            py -3.12 -m pytest tests/test_100_ruthless.py -k iss_location \\
+                -m network --record-mode=once
+
+        then swap this marker for `@pytest.mark.vcr`. Until then it is opt-in, so
+        an unreachable third party cannot redden the default suite.
+        """
         api_agent = PublicApiAgent()
         res = api_agent.get_iss_location()
         assert res.get("success") is True
 
+    @pytest.mark.vcr
     def test_agent_public_api_wikipedia_summary(self):
         """Verifies Wikipedia summary API call."""
         api_agent = PublicApiAgent()
@@ -526,10 +604,11 @@ class TestRuthlessAdversarialSuite:
         assert res.get("success") is True
 
     def test_agent_coder_self_healing_execution(self):
-        """Verifies coder agent traceback parsing and execution."""
+        """Verifies coder agent reports unsupported requests rather than faking a run."""
         coder = CoderAgent()
         res = coder.generate_and_execute_script("print system datetime")
-        assert res.get("success") is True
+        assert res.get("success") is False
+        assert "not sure how to do that yet" in res.get("message", "")
 
     def test_api_health_endpoint(self):
         """Verifies API server health route handler."""
@@ -538,7 +617,7 @@ class TestRuthlessAdversarialSuite:
         client = TestClient(app)
         res = client.get("/health")
         assert res.status_code == 200
-        assert res.json().get("status") == "healthy"
+        assert res.json().get("status") == "ONLINE"
 
     def test_api_xai_explain_endpoint(self):
         """Verifies API server /xai/explain route handler."""
@@ -558,8 +637,14 @@ class TestRuthlessAdversarialSuite:
         assert res.status_code == 200
 
     def test_cognitive_engine_generate_response(self):
-        """Verifies TriModelCognitiveEngine generative reasoning."""
-        res = self.planner.cognitive_engine.generate_cognitive_response(
+        """Verifies TriModelCognitiveEngine generative reasoning.
+
+        Constructed here rather than reached through the planner: the planner
+        stopped holding one on 2026-08-18, when the hosted call that ran after
+        every failed or low-confidence dispatch was removed. The engine is still
+        used for code synthesis and document Q&A, which is what this covers.
+        """
+        res = TriModelCognitiveEngine().generate_cognitive_response(
             prompt="summarize workflow",
             retrieved_memories=["User prefers Python"],
             boot_context={"user": "Siddhant"}
@@ -596,6 +681,7 @@ class TestRuthlessAdversarialSuite:
         res = voice.train_voice("ui/mondayvoice.mp3")
         assert res.get("success") is True
 
+    @pytest.mark.vcr
     def test_public_api_geolocation_query(self):
         """Verifies PublicApiAgent IP geolocation fetch."""
         api_agent = PublicApiAgent()
@@ -620,11 +706,24 @@ class TestRuthlessAdversarialSuite:
         res = daemon.scan_and_organize_downloads()
         assert "processed" in res
 
-    def test_task_dag_engine_execute_dag(self):
-        """Verifies multi-step DAG execution pipeline."""
-        dag = TaskDAGEngine(self.planner)
-        res = dag.execute_dag("search python news and then summarize notes", user_approved=True)
-        assert res.get("success") is True
+    def test_multi_step_success_means_every_step_succeeded(self):
+        """This test used to assert `success is True` for a two-step command
+        whose steps could not work, which is why the old engine's unconditional
+        `"success": True` survived as long as it did. A test that checks only
+        that something claimed to work checks nothing."""
+        calls = []
+
+        def _execute(command):
+            calls.append(command)
+            ok = command == "first"
+            return {"success": ok, "message": command,
+                    "error": "" if ok else "SECOND_FAILED"}
+
+        result = run_steps(["first", "second"], _execute)
+        assert result["success"] is False
+        assert result["error"] == "SECOND_FAILED"
+        assert result["steps_completed"] == 1
+        assert calls == ["first", "second"]
 
     def test_coder_agent_generate_script_filesystem(self):
         """Verifies script generation for file search."""
@@ -632,8 +731,13 @@ class TestRuthlessAdversarialSuite:
         res = coder.generate_and_execute_script("list files in current directory")
         assert res.get("success") is True
 
+    @pytest.mark.network
     def test_browser_agent_deep_research(self):
-        """Verifies browser agent deep research topic aggregation."""
+        """Verifies browser agent deep research topic aggregation.
+
+        NO CASSETTE YET — same DuckDuckGo rate limit as
+        `test_agent_browser_research_topic`.
+        """
         browser = self.planner.browser_agent
         res = browser.research_topic("Machine Learning")
         assert res.get("success") is True
@@ -663,6 +767,7 @@ class TestRuthlessAdversarialSuite:
         res = cloner.synthesize_speech("")
         assert res.get("success") is False
 
+    @pytest.mark.vcr
     def test_public_api_fetch_weather_empty_city(self):
         """Verifies weather API handles empty city string."""
         api_agent = PublicApiAgent()
@@ -675,11 +780,13 @@ class TestRuthlessAdversarialSuite:
         res = mem.remember("", "value")
         assert res.get("success") is False
 
-    def test_computer_agent_set_volume_valid(self):
+    def test_computer_agent_set_volume_valid(self, fake_powershell):
         """Verifies valid volume setting."""
         comp = self.planner.computer_agent
         res = comp.set_system_volume(50)
         assert res.get("success") is True
+        assert res["evidence"]["kind"] == "process_exit"
+        assert res["evidence"]["returncode"] == 0
 
     def test_tool_registry_list_tools_format(self):
         """Verifies ToolRegistry output schema."""
@@ -687,8 +794,22 @@ class TestRuthlessAdversarialSuite:
         tools = registry.list_tools()
         assert isinstance(tools, (list, dict))
 
+    @pytest.mark.network
     def test_planner_process_command_search(self):
-        """Verifies search command processing in MasterPlanner."""
+        """Verifies search command processing in MasterPlanner.
+
+        Marked `network` even though nothing here calls out directly. "search
+        current AI news" classifies as `desktop_automation` at 0.33 confidence,
+        which routes to CoderAgent, which writes a `web_scraper` script and runs
+        it in a **subprocess** — and a subprocess is outside the reach of
+        `--block-network`, which only patches sockets in this interpreter. The
+        script then blocks on a live fetch until CoderAgent's 20s timeout, twice
+        (`max_retries=2`), so this single test cost 40s of the suite's runtime
+        and was the last live-network dependency in the default selection.
+
+        The routing itself is the real defect and is not fixed here — see
+        UPGRADE_PLAN.md §1.2. The marker stops it distorting the suite meanwhile.
+        """
         res = self.planner.process_command("search current AI news")
         assert res.get("execution_result") is not None
 
