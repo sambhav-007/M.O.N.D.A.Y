@@ -23,6 +23,7 @@ import psutil
 from PIL import ImageGrab
 
 from core.config import STAGING_DIR
+from core.contracts import AgentResult, ProcessExit, SystemQuery
 from core.security import evaluate_action_permission, log_action
 
 # Category mapping for file extension organization
@@ -170,6 +171,10 @@ class ComputerAgent:
                 "terminal": ["powershell.exe"],
                 "powershell": ["powershell.exe"],
                 "explorer": ["explorer.exe"],
+                "file explorer": ["explorer.exe"],
+                "files": ["explorer.exe"],
+                "my computer": ["explorer.exe"],
+                "this pc": ["explorer.exe"],
                 "paint": ["mspaint.exe"],
                 "mspaint": ["mspaint.exe"],
                 "taskmgr": ["taskmgr.exe"],
@@ -302,20 +307,64 @@ class ComputerAgent:
             return {"success": False, "error": str(e)}
 
     def set_system_volume(self, percentage: int) -> Dict[str, Any]:
-        """Sets Windows master audio volume percentage (0-100%)."""
+        """Sets Windows master audio volume percentage (0-100%).
+
+        Works by sending volume-down 50 times to reach zero, then volume-up
+        `pct/2` times — each keypress is a 2% step. That is a real mechanism, but
+        it used to be launched with `subprocess.Popen` and reported success on
+        the next line, before PowerShell had done anything at all: a failure to
+        launch, a policy block or a non-zero exit were all reported as
+        "✓ System volume set". It now waits for the exit status and reports what
+        that status was.
+        """
+        if sys.platform != "win32":
+            return AgentResult.unsupported(
+                "set the system volume on this platform",
+                detail="The keypress mechanism is Windows-only.",
+            ).as_dict()
+
         pct = max(0, min(100, int(percentage)))
+        ps_cmd = (
+            f"$wsh = New-Object -ComObject WScript.Shell; "
+            f"1..50 | % {{ $wsh.SendKeys([char]174) }}; "
+            f"1..{int(pct / 2)} | % {{ $wsh.SendKeys([char]175) }}"
+        )
         try:
-            # Try PyCAW or PowerShell audio endpoint volume control
-            ps_cmd = (
-                f"$wsh = New-Object -ComObject WScript.Shell; "
-                f"1..50 | % {{ $wsh.SendKeys([char]174) }}; "
-                f"1..{int(pct / 2)} | % {{ $wsh.SendKeys([char]175) }}"
+            proc = subprocess.run(
+                ["powershell", "-Command", ps_cmd],
+                capture_output=True, text=True, timeout=30,
             )
-            subprocess.Popen(["powershell", "-Command", ps_cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            log_action("set_volume", f"{pct}%", 1, "success", self.name)
-            return {"success": True, "volume": pct, "message": f"✓ System volume set to {pct}%."}
+        except subprocess.TimeoutExpired:
+            log_action("set_volume", f"{pct}%", 1, "timeout", self.name)
+            return AgentResult.failed(
+                "The volume command did not finish in time; the volume may be "
+                "partly changed.",
+                error="VOLUME_TIMEOUT",
+            ).as_dict()
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            log_action("set_volume", f"{pct}%", 1, "failure", self.name)
+            return AgentResult.failed(
+                f"Could not run the volume command: {e}", error="VOLUME_EXEC_FAILED"
+            ).as_dict()
+
+        if proc.returncode != 0:
+            log_action("set_volume", f"{pct}%", 1, "failure", self.name)
+            return AgentResult.failed(
+                f"The volume command failed (exit {proc.returncode}).",
+                error="VOLUME_COMMAND_FAILED",
+                data={"stderr": (proc.stderr or "").strip()[:200]},
+            ).as_dict()
+
+        log_action("set_volume", f"{pct}%", 1, "success", self.name)
+        return AgentResult.ok(
+            f"✓ System volume set to {pct}%.",
+            evidence=ProcessExit(
+                command="powershell -Command <volume keypresses>",
+                returncode=proc.returncode,
+                stdout_excerpt=(proc.stdout or "").strip()[:120],
+            ),
+            data={"volume": pct},
+        ).as_dict()
 
     def create_file_artifact(self, filename: str, content: str) -> Dict[str, Any]:
         """Creates and saves a text file artifact into staging directory."""
@@ -334,35 +383,66 @@ class ComputerAgent:
             return {"success": False, "error": f"Failed to save file artifact: {e}"}
 
     def get_system_volume(self) -> Dict[str, Any]:
-        """Returns current system master volume percentage via OS query."""
+        """Returns current system master volume percentage via OS query.
+
+        The fallback used to be `{"success": True, "volume": 50, "message":
+        "✓ System volume query completed."}` — a hardcoded 50 presented as a
+        reading. It was also the *only* path that ever ran: `Win32_AudioDevice`
+        exposes no `Volume` property, so the CIM query never returns a number and
+        every caller since has been told the volume is 50%.
+
+        Windows has no supported way to read the master volume from PowerShell
+        without a helper (pycaw, nircmd, an AudioDeviceCmdlets module), none of
+        which is installed here. So the honest answer is that it cannot be read.
+        """
         if sys.platform == "win32":
             try:
-                ps_cmd = "[Math]::Round((Get-CimInstance -ClassName Win32_AudioDevice | Select-Object -First 1).Volume * 100)"
-                res = subprocess.run(["powershell", "-Command", ps_cmd], capture_output=True, text=True, timeout=3)
+                ps_cmd = (
+                    "[Math]::Round((Get-CimInstance -ClassName Win32_AudioDevice "
+                    "| Select-Object -First 1).Volume * 100)"
+                )
+                res = subprocess.run(
+                    ["powershell", "-Command", ps_cmd],
+                    capture_output=True, text=True, timeout=5,
+                )
                 if res.stdout.strip().isdigit():
                     vol = int(res.stdout.strip())
-                    return {"success": True, "volume": vol, "message": f"✓ System volume is currently at {vol}%."}
+                    return AgentResult.ok(
+                        f"✓ System volume is currently at {vol}%.",
+                        evidence=SystemQuery(
+                            source="Win32_AudioDevice", detail=f"{vol}%"
+                        ),
+                        data={"volume": vol},
+                    ).as_dict()
             except Exception:
                 pass
-        return {"success": True, "volume": 50, "message": "✓ System volume query completed."}
+
+        return AgentResult.failed(
+            "I can't read the current volume on this machine — Windows doesn't "
+            "expose it to PowerShell without a helper like pycaw or nircmd, and "
+            "neither is installed. I can still set it.",
+            error="VOLUME_READ_UNSUPPORTED",
+        ).as_dict()
 
     def get_battery_status(self) -> Dict[str, Any]:
         """Returns real-time laptop battery percentage and power plug state."""
         battery = psutil.sensors_battery()
         if battery is None:
-            return {"success": True, "has_battery": False, "message": "✓ Desktop PC connected to AC power (No battery)."}
+            return AgentResult.ok(
+                "✓ Desktop PC connected to AC power (No battery).",
+                evidence=SystemQuery(source="psutil.sensors_battery", detail="no battery present"),
+                data={"has_battery": False},
+            ).as_dict()
         
         pct = int(battery.percent)
         plugged = battery.power_plugged
         state = "Plugged in (Charging)" if plugged else "Discharging"
         log_action("check_battery", f"{pct}%", 1, "success", self.name)
-        return {
-            "success": True,
-            "has_battery": True,
-            "percentage": pct,
-            "power_plugged": plugged,
-            "message": f"✓ Battery is at {pct}% ({state}).",
-        }
+        return AgentResult.ok(
+            f"✓ Battery is at {pct}% ({state}).",
+            evidence=SystemQuery(source="psutil.sensors_battery", detail=f"{pct}%, plugged={plugged}"),
+            data={"has_battery": True, "percentage": pct, "power_plugged": plugged},
+        ).as_dict()
 
     def get_network_info(self) -> Dict[str, Any]:
         """Returns local IP address and network status."""
@@ -374,11 +454,14 @@ class ComputerAgent:
             local_ip = "127.0.0.1"
 
         log_action("get_network_info", local_ip, 1, "success", self.name)
-        return {
-            "success": True,
-            "local_ip": local_ip,
-            "message": f"✓ Local IP Address: {local_ip}",
-        }
+        return AgentResult.ok(
+            f"✓ Local IP Address: {local_ip}",
+            # The source matters here more than most: this reads the machine's
+            # own adapters, and the defect it replaced looked up a *public* IP
+            # from a third party. The evidence says which one happened.
+            evidence=SystemQuery(source="socket.gethostbyname", detail=hostname),
+            data={"local_ip": local_ip, "hostname": hostname},
+        ).as_dict()
 
     def get_system_health(self) -> Dict[str, Any]:
         """
@@ -388,8 +471,13 @@ class ComputerAgent:
         mem = psutil.virtual_memory()
         disk = psutil.disk_usage("/")
 
-        return {
-            "success": True,
+        return AgentResult.ok(
+            f"CPU: {cpu_pct}% | RAM: {mem.percent}% | Disk Free: {round(disk.free / (1024**3), 1)}GB",
+            evidence=SystemQuery(
+                source="psutil.cpu_percent/virtual_memory/disk_usage",
+                detail=f"cpu {cpu_pct}%, ram {mem.percent}%, disk {disk.percent}%",
+            ),
+            data={
             "platform": sys.platform,
             "cpu_usage_percent": cpu_pct,
             "memory": {
@@ -402,8 +490,8 @@ class ComputerAgent:
                 "free_gb": round(disk.free / (1024 ** 3), 1),
                 "percent": disk.percent,
             },
-            "message": f"CPU: {cpu_pct}% | RAM: {mem.percent}% | Disk Free: {round(disk.free / (1024**3), 1)}GB",
-        }
+            },
+        ).as_dict()
 
     def list_running_processes(self, limit: int = 15) -> Dict[str, Any]:
         """Lists top system processes sorted by RAM memory usage."""
@@ -418,15 +506,23 @@ class ComputerAgent:
                     "cpu_percent": round(p.info['cpu_percent'] or 0.0, 1),
                 })
             log_action("list_processes", f"top_{limit}", 1, "success", self.name)
-            return {
-                "success": True,
-                "process_count": len(processes),
-                "processes": processes,
-                "top_processes": processes,
-                "message": f"✓ Retrieved top {len(processes)} active system processes.",
-            }
+            return AgentResult.ok(
+                f"✓ Retrieved top {len(processes)} active system processes.",
+                evidence=SystemQuery(
+                    source="psutil.process_iter",
+                    detail=f"{len(processes)} processes by memory",
+                ),
+                data={
+                    "process_count": len(processes),
+                    "processes": processes,
+                    "top_processes": processes,
+                },
+            ).as_dict()
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return AgentResult.failed(
+                f"I couldn't read the process list: {e}",
+                error="PROCESS_LIST_FAILED",
+            ).as_dict()
 
     def terminate_process(self, process_name_or_pid: str | int, user_approved: bool = False) -> Dict[str, Any]:
         """Terminates target process by PID or process name (Tier-2 security gated)."""
@@ -458,9 +554,24 @@ class ComputerAgent:
                     "terminated": terminated,
                     "message": f"✓ Terminated process(es): {', '.join(terminated)}.",
                 }
-            return {"success": False, "error": f"Process '{process_name_or_pid}' not found."}
+            # An approved Tier-2 action that found nothing to do is still an
+            # audited outcome, and it needs a `message` — the UI renders that key
+            # and would otherwise show nothing at all after the user approved.
+            log_action("terminate_process", target_str, 2, "not_found", self.name)
+            return {
+                "success": False,
+                "target": target_str,
+                "error": f"Process '{process_name_or_pid}' not found.",
+                "message": f"No running process matched '{process_name_or_pid}' — nothing was terminated.",
+            }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            log_action("terminate_process", target_str, 2, "error", self.name, {"error": str(e)})
+            return {
+                "success": False,
+                "target": target_str,
+                "error": str(e),
+                "message": f"Could not terminate '{process_name_or_pid}': {e}",
+            }
 
     def get_desktop_environment_snapshot(self) -> Dict[str, Any]:
         """Compiles screenshot, processes, hardware health, and active window into unified context snapshot."""

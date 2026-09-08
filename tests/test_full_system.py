@@ -18,7 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core.planner import MasterPlanner
-from core.task_dag_engine import TaskDAGEngine
+from core.multi_step import split_compound
 from agents.computer_agent import ComputerAgent
 from agents.comms_agent import CommunicationAgent
 from agents.audio_summarizer_agent import AudioSummarizerAgent
@@ -52,16 +52,29 @@ class TestFullSystemArchitecture:
         except Exception:
             pass
 
-    def test_task_dag_engine_multi_step_execution(self):
-        """Verifies TaskDAGEngine runs multi-step goal including computer step without AttributeError."""
-        cmd = "search Python 3.14 features and then summarize notes and save output"
-        dag_engine = TaskDAGEngine(self.planner)
-        assert dag_engine.is_multi_step_goal(cmd) is True
-        
-        res = dag_engine.execute_dag(cmd, user_approved=True)
+    def test_multi_step_execution_reports_what_actually_happened(self):
+        """This test used to assert `success is True` for a command whose first
+        step needs the network, which the suite blocks.
+
+        It was one of two tests enforcing `TaskDAGEngine`'s unconditional
+        `"success": True` — the other was in `test_100_ruthless.py`. Between
+        them they made the defect look tested. ROADMAP Phase 10 deleted the
+        engine; this asserts the property the old test was missing.
+        """
+        cmd = "what time is it and then tell me the date"
+        assert len(split_compound(cmd)) == 2
+
+        res = self.planner.process_command(cmd)["execution_result"]
+        assert res.get("multi_step") is True
         assert res.get("success") is True
-        assert res.get("multi_step_dag") is True
-        assert res.get("steps_count") >= 2
+        assert res.get("steps_completed") == 2
+
+        # And the half that matters: a step that cannot succeed is not reported
+        # as though it had.
+        failing = "summarize no_such_file_xyzzy.pdf and then tell me the time"
+        res = self.planner.process_command(failing)["execution_result"]
+        assert res.get("success") is False
+        assert res.get("steps_completed") == 0
 
     def test_communication_agent_no_fake_simulation(self):
         """Verifies send_email evaluates real credentials or returns real error (not fake simulation)."""
@@ -76,19 +89,30 @@ class TestFullSystemArchitecture:
         assert "simulated" not in str(res_approved.get("message", "")).lower()
 
     def test_audio_summarizer_no_sample_notes(self):
-        """Verifies audio summarizer returns real notice when no transcripts exist, not dummy notes."""
+        """Meeting capture is not implemented, and says so.
+
+        This test previously asserted the message "No speech transcripts were
+        captured during this recording period" — which was itself the fix for an
+        earlier fabrication that returned dummy notes. But it still described an
+        empty *meeting* rather than an absent *feature*: nothing in this repo
+        captures audio, `recorded_transcripts` is only ever assigned `[]`, and no
+        caller appends to it. A user could leave this running through a meeting,
+        take no notes, and find afterwards there had never been anything to
+        summarise. The refusal has to come before the recording, not after.
+        """
         audio_agent = AudioSummarizerAgent()
         res = audio_agent.stop_meeting_recording_and_summarize()
-        assert res.get("success") is True
-        assert res.get("meeting_minutes") == []
-        assert "No speech transcripts were captured" in res.get("message", "")
+        assert res.get("success") is False
+        assert res.get("error") == "NOT_IMPLEMENTED"
+        assert "No speech transcripts were captured" not in res.get("message", "")
 
     def test_coder_agent_real_error_handling(self):
-        """Verifies coder agent returns real error structure on bad code without fake self-healing."""
+        """Unsupported domains report honestly and compile no plugin file."""
         coder = CoderAgent()
         res = coder.generate_and_execute_script("system info query")
-        assert res.get("success") is True
-        assert "plugin_file" in res
+        assert res.get("success") is False
+        assert "plugin_file" not in res
+        assert "not sure how to do that yet" in res.get("message", "")
 
     def test_browser_agent_no_fake_mock_results(self):
         """Verifies browser agent returns real search structure or clean error response."""
@@ -97,15 +121,26 @@ class TestFullSystemArchitecture:
         assert "success" in res
         if res.get("success"):
             assert "results" in res
+            assert res.get("result_count", 0) > 0
         else:
-            assert "WEB_SEARCH_ERROR" in res.get("error", "")
+            # Structured failure code, never a fabricated empty success.
+            assert res.get("error", "").startswith("WEB_SEARCH_")
+            assert res.get("results") == []
 
     def test_master_planner_capabilities_menu(self):
-        """Verifies MasterPlanner handles capabilities request cleanly."""
+        """Verifies MasterPlanner answers a capabilities request with the help menu.
+
+        Asserts structure rather than marketing strings: this previously matched
+        "Omni-Capable", which belonged to a menu that advertised a voice clone
+        that was abandoned and a plugin system that does not exist.
+        """
         res = self.planner.process_command("what can you do")
-        assert res.get("execution_result", {}).get("success") is True
-        msg = res.get("execution_result", {}).get("message", "")
-        assert "Features" in msg or "Omni-Capable" in msg
+        exec_res = res.get("execution_result", {})
+        assert exec_res.get("success") is True
+        assert exec_res.get("intent") == "help_menu"
+        msg = exec_res.get("message", "")
+        for section in ("APPS & SYSTEM", "MEMORY", "SAFETY"):
+            assert section in msg
 
     def test_auto_memory_retention_and_fact_extraction(self):
         """Verifies automatic memory retention extracts facts and recalls them across commands."""
