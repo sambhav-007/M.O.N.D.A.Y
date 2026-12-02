@@ -105,6 +105,18 @@ class FileRead(_EvidenceBase):
         return f"read {self.bytes_read} bytes from {self.path}"
 
 
+class FileCollectionRead(_EvidenceBase):
+    """A bounded collection of files existed and was read."""
+
+    kind: Literal["file_collection_read"] = "file_collection_read"
+    path: str
+    files: list[str]
+    bytes_read: int
+
+    def describe(self) -> str:
+        return f"read {len(self.files)} files ({self.bytes_read} bytes) from {self.path}"
+
+
 class FileWritten(_EvidenceBase):
     """A file was written to disk."""
 
@@ -226,6 +238,7 @@ Evidence = Annotated[
         ProcessExit,
         HttpResponse,
         FileRead,
+        FileCollectionRead,
         FileWritten,
         SystemQuery,
         SmtpAccepted,
@@ -346,6 +359,11 @@ def verify_result_evidence(result: Dict[str, Any]) -> Dict[str, Any]:
     if kind == "file_read" and not Path(str(evidence.get("path", ""))).is_file():
         return {"success": False, "message": "The read result could not be verified.",
                 "error": "POSTCONDITION_FAILED"}
+    if kind == "file_collection_read":
+        paths = evidence.get("files", [])
+        if not paths or any(not Path(str(path)).is_file() for path in paths):
+            return {"success": False, "message": "The file collection result could not be verified.",
+                    "error": "POSTCONDITION_FAILED"}
     if kind == "process_exit" and int(evidence.get("returncode", 1)) != 0:
         return {"success": False, "message": "The process result could not be verified.",
                 "error": "POSTCONDITION_FAILED"}

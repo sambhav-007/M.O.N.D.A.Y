@@ -159,7 +159,7 @@ This is the act that distinguishes the project, so end on it.
 
 ```demo-honest
 turn on the living room light
-start meeting recording
+stop meeting recording
 read my latest email
 summarize this
 xyzzyspoon12345
@@ -171,7 +171,7 @@ a reason:
 | Command | Answer | Was |
 |---|---|---|
 | `turn on the living room light` | `NOT_IMPLEMENTED` — no hub is configured | "✓ Smart Home IoT: Turned 'Living Room Light' ON." with no device, no protocol and no I/O. The entirety of "Pillar 5" |
-| `start meeting recording` | `NOT_IMPLEMENTED` — there is no audio capture | "🎙️ Capturing meeting audio streams…" while capturing nothing. A user could leave it running through an hour-long meeting and find there had never been anything to summarise |
+| `stop meeting recording` | `NO_ACTIVE_RECORDING` - no recording is running | No active microphone recording exists to stop |
 | `read my latest email` | `NOT_CONFIGURED` — needs Google OAuth | A hardcoded subject and sender ("Project Monday Status Update" from `team@monday.ai`) returned as though fetched, on the strength of a token file existing |
 | `summarize this` | `NO_DOCUMENT` — which file? | Summarised the four-letter word "this" as a text snippet and reported five key points |
 | `xyzzyspoon12345` | `NO_SKILL_MATCHED` | Handed to a code generator that wrote a Python script and ran it in a subprocess |

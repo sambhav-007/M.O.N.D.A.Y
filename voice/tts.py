@@ -35,9 +35,9 @@ from __future__ import annotations
 
 import os
 import re
+from importlib.util import find_spec
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 #: Set to a Piper voice `.onnx` to use Piper. Without it Piper is skipped even
 #: when installed — a voice model is a separate ~60 MB download and guessing at
@@ -78,18 +78,11 @@ def available_engine() -> str:
     if os.environ.get("MONDAY_TTS", "").strip().lower() in _DISABLED:
         return ""
     if PIPER_VOICE and Path(PIPER_VOICE).exists():
-        try:
-            import piper  # noqa: F401
-
+        if find_spec("piper") is not None:
             return "piper"
-        except ImportError:
-            pass
-    try:
-        import pyttsx3  # noqa: F401
-
+    if find_spec("pyttsx3") is not None:
         return "pyttsx3"
-    except ImportError:
-        return ""
+    return ""
 
 
 def synthesize(text: str, out_path: str | Path) -> Spoken:

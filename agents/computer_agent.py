@@ -478,7 +478,6 @@ class ComputerAgent:
                     ).as_dict()
             except (FileNotFoundError, subprocess.TimeoutExpired):
                 pass
-            return AgentResult.not_configured("Linux volume reading", needs="wpctl (WirePlumber)").as_dict()
         if sys.platform == "darwin":
             try:
                 proc = subprocess.run(["osascript", "-e", "output volume of (get volume settings)"], capture_output=True, text=True, timeout=5)
@@ -491,7 +490,6 @@ class ComputerAgent:
                     ).as_dict()
             except (FileNotFoundError, subprocess.TimeoutExpired):
                 pass
-            return AgentResult.not_configured("macOS volume reading", needs="osascript").as_dict()
         if sys.platform == "win32":
             try:
                 from pycaw.pycaw import AudioUtilities  # type: ignore
@@ -529,9 +527,8 @@ class ComputerAgent:
                 pass
 
         return AgentResult.failed(
-            "I can't read the current volume on this machine — Windows doesn't "
-            "expose it to PowerShell without a helper like pycaw or nircmd, and "
-            "neither is installed. I can still set it.",
+            "I can't read the current volume on this machine because no supported "
+            "volume query command is available. I can still try to set it.",
             error="VOLUME_READ_UNSUPPORTED",
         ).as_dict()
 

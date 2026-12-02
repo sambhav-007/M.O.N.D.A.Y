@@ -306,19 +306,14 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
     ))
 
     # ── Meetings ─────────────────────────────────────────────────────────────
-    # Both of these answer `NOT_IMPLEMENTED`, and that is the whole point of
-    # keeping them routable. `start_meeting_recording` used to print "🎙️
-    # Capturing meeting audio streams…" while capturing nothing — there is no
-    # audio capture anywhere in this repo — so a user could leave it running
-    # through an hour-long meeting, take no notes, and find afterwards that
-    # there had never been anything to summarise. An honest refusal is only
-    # useful if the command reaches it.
+    # Recording is available when sounddevice and a microphone are configured.
+    # The agent reports missing capture support or device failures explicitly.
     def start_recording(**_: Any) -> Dict[str, Any]:
         return planner.audio_summarizer_agent.start_meeting_recording()
 
     registry.register(Skill(
         name="start_meeting_recording",
-        description="Record a meeting (not implemented — says so)",
+        description="Record a meeting using the configured microphone",
         patterns=[
             "(start|begin) (meeting|the meeting) recording",
             "(start|begin) recording [(the|this)] meeting",
@@ -335,7 +330,7 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="stop_meeting_recording",
-        description="Stop recording and summarise (not implemented — says so)",
+        description="Stop microphone recording and summarise its transcript",
         patterns=[
             "(stop|end|finish) (meeting|the meeting) recording",
             "(stop|end|finish) recording [(the|this)] meeting",

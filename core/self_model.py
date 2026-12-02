@@ -11,7 +11,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, Optional
 
 from core.security import TIER_1_ACTIONS, TIER_2_ACTIONS, get_action_history
@@ -48,7 +48,10 @@ class SelfModel:
     def propose_change(self, description: str, paths: list[str]) -> Dict[str, Any]:
         """Create a reviewable change proposal without modifying files."""
         clean_paths = [str(Path(path)) for path in paths if path]
-        forbidden = [p for p in clean_paths if p.startswith("..") or Path(p).is_absolute()]
+        forbidden = [
+            p for p in clean_paths
+            if p.startswith("..") or Path(p).is_absolute() or PureWindowsPath(p).is_absolute()
+        ]
         if forbidden or not description.strip() or not clean_paths:
             return {"success": False, "error": "INVALID_CHANGE_PROPOSAL"}
         return {
