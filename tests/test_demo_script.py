@@ -72,15 +72,8 @@ def _clear_state(planner):
 
 
 @pytest.fixture
-def no_side_effects(planner, monkeypatch, fake_powershell):
-    """Stops the demo commands reaching hardware, apps or the speakers.
-
-    Three of them have real side effects that a test run should not have:
-    `screenshot` writes a PNG, the volume commands drive the speakers (which is
-    what `fake_powershell` is for), and a WhatsApp command opens the desktop
-    app. Stubbing them keeps this a test of routing and reporting — which is
-    what is being claimed — rather than a test of the operating system.
-    """
+def no_side_effects(planner, monkeypatch, fake_powershell, tmp_path):
+    """Keep the rehearsal off devices, external services, and the real desktop."""
     monkeypatch.setattr(
         planner.comms_agent, "open_whatsapp_chat",
         lambda phone, text="": {
@@ -92,6 +85,11 @@ def no_side_effects(planner, monkeypatch, fake_powershell):
         planner.computer_agent, "launch_application",
         lambda app: {"success": True, "message": f"✓ Opened {app}"},
     )
+    from core import desktop_paths
+
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    monkeypatch.setattr(desktop_paths, "desktop_path", lambda: desktop)
     return planner
 
 

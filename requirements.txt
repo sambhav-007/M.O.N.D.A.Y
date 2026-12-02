@@ -61,7 +61,7 @@ pydantic>=2.7.0
 # ── Utilities ────────────────────────────────────────────────────────────────
 python-dotenv>=1.0.0
 joblib>=1.4.0         # Model persistence
-pygame>=2.5.0         # Voice audio playback engine
+pygame-ce>=2.5.0      # Voice audio playback engine (pygame-compatible)
 
 # ── Command routing (stage 1 of core/router.py) ──────────────────────────────
 # Slot-capture engine behind core/intent_patterns.py. Pure Python, no compiled

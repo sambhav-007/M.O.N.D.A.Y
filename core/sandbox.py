@@ -31,9 +31,10 @@ def run_python_script(script: Path, *, timeout: float = 20.0,
                          if key.endswith("_PROXY") or key in {"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"}})
     if env:
         safe_env.update({str(key): str(value) for key, value in env.items()})
+    script_path = Path(script).resolve()
     with tempfile.TemporaryDirectory(prefix="monday-sandbox-") as workdir:
         return subprocess.run(
-            [sys.executable, "-I", str(script)],
+            [sys.executable, "-I", str(script_path)],
             cwd=workdir,
             env=safe_env,
             capture_output=True,

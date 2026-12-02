@@ -15,11 +15,14 @@ system state, sends anything, or writes outside a temp directory.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 from pydantic import ValidationError
 
 from core.contracts import (
     AgentResult,
+    FileCollectionRead,
     FileWritten,
     HttpResponse,
     KeypressSent,
@@ -61,6 +64,27 @@ def test_ok_requires_evidence_as_a_keyword():
 def test_every_evidence_variant_describes_itself(evidence):
     """`describe()` is what the audit log and the API show; none may be blank."""
     assert evidence.describe().strip()
+
+
+def test_file_collection_evidence_verifies_each_read_file(tmp_path):
+    from core.contracts import verify_result_evidence
+
+    first = tmp_path / "first.txt"
+    second = tmp_path / "second.txt"
+    first.write_text("first", encoding="utf-8")
+    second.write_text("second", encoding="utf-8")
+    result = AgentResult.ok(
+        "searched documents",
+        evidence=FileCollectionRead(
+            path=str(tmp_path),
+            files=[str(first), str(second)],
+            bytes_read=11,
+        ),
+    ).as_dict()
+
+    assert verify_result_evidence(result)["success"] is True
+    second.unlink()
+    assert verify_result_evidence(result)["error"] == "POSTCONDITION_FAILED"
 
 
 def test_as_dict_matches_the_shape_callers_already_read():
@@ -177,13 +201,14 @@ def test_all_agent_modules_import_the_contract():
     )
 
 
-def test_agent_calls_that_should_refuse_all_do(planner_agents):
+def test_agent_calls_that_should_refuse_all_do(planner_agents, monkeypatch):
     """
     The refusal paths, exercised for real. Each of these used to report success.
     """
+    monkeypatch.setitem(sys.modules, "sounddevice", None)
     checks = [
-        ("audio.start_meeting_recording", planner_agents["audio"].start_meeting_recording(), "NOT_IMPLEMENTED"),
-        ("audio.stop_meeting_recording", planner_agents["audio"].stop_meeting_recording_and_summarize(), "NOT_IMPLEMENTED"),
+        ("audio.start_meeting_recording", planner_agents["audio"].start_meeting_recording(), "NOT_CONFIGURED"),
+        ("audio.stop_meeting_recording", planner_agents["audio"].stop_meeting_recording_and_summarize(), "NO_ACTIVE_RECORDING"),
         ("comms.read_latest_email", planner_agents["comms"].read_latest_email(), None),
         ("coder.unsupported_domain", planner_agents["coder"].generate_and_execute_script("negotiate world peace"), "NOT_IMPLEMENTED"),
     ]

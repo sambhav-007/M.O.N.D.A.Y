@@ -38,7 +38,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List
 
-from core.contracts import AgentResult, FileRead
+from core.contracts import AgentResult, FileCollectionRead, FileRead
 from core.skills import Skill, SkillRegistry
 from core.slot_sanity import looks_like_a_path
 
@@ -173,8 +173,9 @@ def register_document_skills(registry: SkillRegistry, planner: Any) -> None:
             f"📚 Best matches for '{question}' across {len(documents)} documents:\n"
             + "\n".join(lines)
             + "\n  These are the passages that matched — not a summary of them.",
-            evidence=FileRead(
+            evidence=FileCollectionRead(
                 path=str(directory),
+                files=[str(document) for document in documents],
                 bytes_read=sum(_size(d) for d in documents),
             ),
             data={

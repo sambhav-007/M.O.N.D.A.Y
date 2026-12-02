@@ -149,16 +149,20 @@ class TestRuthlessAdversarialSuite:
         """Verifies ComputerAgent handles negative volume input safely."""
         comp = self.planner.computer_agent
         res = comp.set_system_volume(-50)
-        if sys.platform != "win32":
+        if sys.platform == "win32":
+            assert res.get("success") is True
+            assert "1..0 " in fake_powershell.last_command or "1..0}" in fake_powershell.last_command \
+                or "1..0 |" in fake_powershell.last_command
+            return
+        if sys.platform.startswith("linux") or sys.platform == "darwin":
             assert res.get("success") is False
-            assert res.get("error") == "NOT_IMPLEMENTED"
-            assert fake_powershell.last_command == ""
+            assert res.get("error") == "NOT_CONFIGURED"
+            assert "0%" in fake_powershell.last_command
             return
 
-        assert res.get("success") is True
-        # Clamped to 0 before it reached the shell, not passed through negative.
-        assert "1..0 " in fake_powershell.last_command or "1..0}" in fake_powershell.last_command \
-            or "1..0 |" in fake_powershell.last_command
+        assert res.get("success") is False
+        assert res.get("error") == "NOT_IMPLEMENTED"
+        assert fake_powershell.last_command == ""
 
     # ── Category 2: Multi-step execution & Core Systems ─────────────────────────
     # `TaskDAGEngine` was deleted on 2026-08-18 (ROADMAP Phase 10). These four
@@ -454,12 +458,16 @@ class TestRuthlessAdversarialSuite:
         assert res.get("success") is False
         assert "not sure how to do that yet" in res.get("message", "")
 
-    def test_agent_coder_generate_script_supported_domain(self):
+    def test_agent_coder_generate_script_supported_domain(self, monkeypatch, tmp_path):
         """A domain with a real implementation still executes."""
+        from core import desktop_paths
+
+        monkeypatch.setattr(desktop_paths, "desktop_path", lambda: tmp_path)
         coder = CoderAgent()
         res = coder.generate_and_execute_script("create a desktop folder")
         assert res.get("success") is True
         assert res.get("domain") == "desktop_folder"
+        assert (tmp_path / "NewFolder").is_dir()
 
     def test_agent_coder_filesystem_search(self):
         """Unsupported filesystem tasks report honestly instead of faking success."""
@@ -732,10 +740,12 @@ class TestRuthlessAdversarialSuite:
         assert calls == ["first", "second"]
 
     def test_coder_agent_generate_script_filesystem(self):
-        """Verifies script generation for file search."""
+        """A generic listing request is not mistaken for desktop folder creation."""
         coder = CoderAgent()
         res = coder.generate_and_execute_script("list files in current directory")
-        assert res.get("success") is True
+        assert res.get("success") is False
+        assert res.get("error") == "NOT_IMPLEMENTED"
+        assert "plugin_file" not in res
 
     @pytest.mark.network
     def test_browser_agent_deep_research(self):
@@ -790,15 +800,18 @@ class TestRuthlessAdversarialSuite:
         """Verifies volume setting or its explicit unsupported-platform result."""
         comp = self.planner.computer_agent
         res = comp.set_system_volume(50)
-        if sys.platform != "win32":
+        if sys.platform == "win32":
+            assert res.get("success") is True
+            assert res["evidence"]["kind"] == "process_exit"
+            assert res["evidence"]["returncode"] == 0
+        elif sys.platform.startswith("linux") or sys.platform == "darwin":
+            assert res.get("success") is False
+            assert res.get("error") == "NOT_CONFIGURED"
+            assert "50%" in fake_powershell.last_command
+        else:
             assert res.get("success") is False
             assert res.get("error") == "NOT_IMPLEMENTED"
             assert fake_powershell.last_command == ""
-            return
-
-        assert res.get("success") is True
-        assert res["evidence"]["kind"] == "process_exit"
-        assert res["evidence"]["returncode"] == 0
 
     def test_tool_registry_list_tools_format(self):
         """Verifies ToolRegistry output schema."""

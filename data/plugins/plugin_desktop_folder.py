@@ -8,7 +8,7 @@ from pathlib import Path
 
 def create_desktop_folder(folder_name: str = "NewFolder") -> str:
     """Generalized desktop folder creator."""
-    desktop = Path.home() / "Desktop"
+    desktop = Path(os.environ["MONDAY_DESKTOP_PATH"])
     target_dir = desktop / folder_name
     target_dir.mkdir(parents=True, exist_ok=True)
     print(f"[SUCCESS] Created generalized desktop folder at: {target_dir}")

@@ -221,6 +221,16 @@ def no_browser_tabs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_live_email_integrations(monkeypatch, tmp_path):
+    """Prevent tests from starting OAuth or sending email through real accounts."""
+    import agents.comms_agent as comms_module
+
+    monkeypatch.setattr(comms_module, "_get_google_credentials", lambda: None)
+    monkeypatch.setattr(comms_module, "_smtp_config", lambda: None)
+    monkeypatch.setattr(comms_module, "STAGING_DIR", tmp_path / "email-staging")
+
+
+@pytest.fixture(autouse=True)
 def no_audio_output(request, monkeypatch, tmp_path):
     """Stops the suite synthesising and playing audio on the machine.
 
@@ -416,6 +426,9 @@ def fake_powershell(monkeypatch):
         if isinstance(args, (list, tuple)) and args and "powershell" in str(args[0]).lower():
             recorder.last_command = " ".join(str(x) for x in args)
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        if isinstance(args, (list, tuple)) and args and str(args[0]).lower() in {"wpctl", "osascript"}:
+            recorder.last_command = " ".join(str(x) for x in args)
+            return subprocess.CompletedProcess(args, 127, stdout="", stderr="command unavailable")
         return real_run(args, *a, **kw)
 
     monkeypatch.setattr(subprocess, "run", _fake_run)

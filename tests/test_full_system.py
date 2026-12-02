@@ -89,17 +89,7 @@ class TestFullSystemArchitecture:
         assert "simulated" not in str(res_approved.get("message", "")).lower()
 
     def test_audio_summarizer_no_sample_notes(self):
-        """Meeting capture is not implemented, and says so.
-
-        This test previously asserted the message "No speech transcripts were
-        captured during this recording period" — which was itself the fix for an
-        earlier fabrication that returned dummy notes. But it still described an
-        empty *meeting* rather than an absent *feature*: nothing in this repo
-        captures audio, `recorded_transcripts` is only ever assigned `[]`, and no
-        caller appends to it. A user could leave this running through a meeting,
-        take no notes, and find afterwards there had never been anything to
-        summarise. The refusal has to come before the recording, not after.
-        """
+        """Stopping without an active microphone capture returns a clear error."""
         audio_agent = AudioSummarizerAgent()
         res = audio_agent.stop_meeting_recording_and_summarize()
         assert res.get("success") is False

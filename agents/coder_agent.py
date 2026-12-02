@@ -51,7 +51,13 @@ class CoderAgent:
                     break
             return "system_volume", "set_volume", {"level": vol_val}
 
-        elif "folder" in p_lower or "directory" in p_lower or "mkdir" in p_lower:
+        elif (
+            "mkdir" in p_lower.split()
+            or (
+                any(word in p_lower.split() for word in ("create", "make", "new"))
+                and any(word in p_lower.split() for word in ("folder", "directory"))
+            )
+        ):
             folder_name = "NewFolder"
             if "named" in p_lower:
                 folder_name = p_lower.split("named")[-1].strip().split()[0].capitalize()
@@ -105,7 +111,7 @@ from pathlib import Path
 
 def create_desktop_folder(folder_name: str = "NewFolder") -> str:
     \"\"\"Generalized desktop folder creator.\"\"\"
-    desktop = Path.home() / "Desktop"
+    desktop = Path(os.environ["MONDAY_DESKTOP_PATH"])
     target_dir = desktop / folder_name
     target_dir.mkdir(parents=True, exist_ok=True)
     print(f"[SUCCESS] Created generalized desktop folder at: {{target_dir}}")
@@ -231,9 +237,14 @@ if __name__ == "__main__":
                 with open(temp_script, "w", encoding="utf-8") as f:
                     f.write(script_code)
 
+                from core.desktop_paths import desktop_path
+
                 proc = run_python_script(
                     temp_script, timeout=20,
-                    env={"PYTHONIOENCODING": "utf-8"},
+                    env={
+                        "PYTHONIOENCODING": "utf-8",
+                        "MONDAY_DESKTOP_PATH": str(desktop_path()),
+                    },
                 )
 
                 if proc.returncode == 0:
