@@ -1,255 +1,207 @@
-# 🤖 Project M.O.N.D.A.Y.
+<p align="center">
+  <img src="assets/hero-banner.png" alt="M.O.N.D.A.Y. molten-gold concept artwork" width="420">
+</p>
 
-<div align="center">
+<h1 align="center">M.O.N.D.A.Y.</h1>
+<p align="center"><strong>A desktop assistant that turns requests into actions—with you in control.</strong></p>
+<p align="center">
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+"></a>
+  <a href="https://github.com/sambhav-007/M.O.N.D.A.Y/actions/workflows/ci.yml"><img src="https://github.com/sambhav-007/M.O.N.D.A.Y/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
 
-**Modular Operational Neural Desktop Assistant for You**
+## Product demo
 
-*An AI agent that doesn't just chat with you — it actually does tasks for you.*
+A public video is not available yet. For a live, network-independent
+walkthrough, see the [10-minute demo](DEMO.md).
 
-[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
-[![scikit-learn](https://img.shields.io/badge/scikit--learn-1.4+-F7931E?style=flat-square&logo=scikit-learn&logoColor=white)](https://scikit-learn.org)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.111+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![Course](https://img.shields.io/badge/Course-24CSE0316-7C3AED?style=flat-square)](.)
-[![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
+## What is M.O.N.D.A.Y.?
 
-</div>
+M.O.N.D.A.Y. is a local-first Windows assistant with a molten-gold, animated
+desktop presence. Type or speak a request; specialist agents handle supported
+desktop, browser, document, memory, and voice tasks. Actions that can make
+irreversible changes pause for explicit approval.
 
----
+## Screenshots
 
-## Overview
+These are live captures of the running application, not concept art:
 
-M.O.N.D.A.Y. is a multi-agent AI assistant built around **five classical ML components**, each doing genuine work inside the system and each mapped 1-to-1 to a Course Learning Outcome (CLO) from **24CSE0316 — Artificial Intelligence and Machine Learning**.
+![M.O.N.D.A.Y. Presence mode showing its animated entity, system state, and command input](assets/screenshot-presence.png)
 
-This folder (`M.O.N.D.A.Y/`) contains the complete Python ML backend. For the full product architecture and website, see the companion [`monday-site/`](../monday-site/) folder.
+![M.O.N.D.A.Y. Console mode showing task status, local runtime state, and command input](assets/screenshot-console.png)
 
----
+## What M.O.N.D.A.Y. can do
 
-## The Five ML Components
+- **Talk or type:** Use the desktop interface, command-line client, or REST API.
+- **Delegate supported tasks:** Specialist agents cover areas such as desktop
+  information, documents, web research, and local memory.
+- **See what happened:** Console mode exposes pipeline activity; the Presence
+  view displays the assistant's response.
+- **Keep control:** Approval-gated actions stop and ask before execution.
+- **Run locally:** Core routing and the optional Ollama model run on your
+  machine. Web search, browser speech recognition, and optional remote
+  integrations may need a network connection.
 
-| # | Module | CLO | Technique | Production Role |
-|---|--------|-----|-----------|-----------------|
-| 2.1 | [`intent_classifier.py`](ml/intent_classifier.py) | **CLO04** | Logistic Reg / KNN / Decision Tree / Random Forest / SVM | Routes commands, skips LLM for simple intents |
-| 2.2 | [`task_eta_regression.py`](ml/task_eta_regression.py) | **CLO03** | Simple / Multiple / Polynomial Regression | Feeds Tier-2 confirmation UI with task ETA |
-| 2.3 | [`memory_clustering.py`](ml/memory_clustering.py) | **CLO04** | K-Means / DBSCAN / Hierarchical + PCA | Organises Memory Agent, enables proactive suggestions |
-| 2.4 | [`association_rules.py`](ml/association_rules.py) | **CLO05** | Apriori / FP-Growth | Detects repetitive workflows, suggests automation |
-| 2.5 | [`rl_router.py`](ml/rl_router.py) | **CLO05** | ε-greedy Multi-Armed Bandit | Learns optimal agent routing from task outcomes |
-| 2.6 | [`xai_explainer.py`](ml/xai_explainer.py) | **CLO02/CLO06** (Bonus) | SHAP | Explains classifier and regressor predictions |
+## Architecture
 
----
-
-## CLO Coverage Map
-
-```
-CLO01  AI Concepts & Ethics      ←  Full PRD §9 safety/permission model
-CLO02  ML Workflows & Tools      ←  All 5 modules use NumPy/Pandas/scikit-learn
-CLO03  Regression                ←  Component 2.2 (Task ETA)
-CLO04  Classification+Clustering ←  Component 2.1 (Intent) + 2.3 (Memory)
-CLO05  RL & Pattern Mining       ←  Component 2.4 (Assoc Rules) + 2.5 (RL)
-CLO06  Implement in Python       ←  All of 2.1–2.6 + live FastAPI demo
-```
-
----
-
-## Folder Structure
-
-```
-M.O.N.D.A.Y/
-├── app.py                        # Desktop Living Entity Shell launcher
-├── ui/                           # WebGL 3D Living Entity Desktop UI
-│   └── index.html                # Audio-reactive WebGL 3D entity & LOD performance controls
-├── ml/
-│   ├── __init__.py
-│   ├── intent_classifier.py      # CLO04 — 5-model classification comparison
-│   ├── task_eta_regression.py    # CLO03 — 3-model regression comparison
-│   ├── memory_clustering.py      # CLO04 — 3-method clustering + PCA
-│   ├── association_rules.py      # CLO05 — Apriori + FP-Growth comparison
-│   ├── rl_router.py              # CLO05 — ε-greedy bandit + comparative report
-│   └── xai_explainer.py          # CLO02/06 Bonus — SHAP explanations
-├── api/
-│   ├── __init__.py
-│   └── main.py                   # FastAPI demo server (all endpoints + /app UI)
-├── models/                       # Saved models (created at runtime)
-├── data/                         # Synthetic datasets (generated in-code)
-├── requirements.txt
-├── .env.example
-├── README.md                     # This file
-├── MONDAY_ACADEMIC.md            # Full academic CLO-mapping document
-└── MONDAY_PRD.md                 # Product Requirements Document
+```mermaid
+flowchart LR
+    U[Desktop UI / CLI / REST API] --> P[MasterPlanner]
+    P --> R[Skill router]
+    R --> D[Patterns and intent classifier]
+    D -->|Unresolved| L[Optional local model]
+    D --> H[Selected skill]
+    L --> H
+    L -->|Answer directly| O[Result to user]
+    L -->|No answer| M[Optional remote read-only model]
+    M -->|Answer only| O
+    H --> G{Action needs approval?}
+    G -->|Confirmed or not required| A[Skill handler / specialist agent]
+    G -->|Denied or cancelled| O
+    A --> C[Evidence-bearing result]
+    C --> P
+    P --> O
+    P --> J[Local action history]
 ```
 
----
+In short: a request is routed to a supported skill, approval is checked before
+gated actions, and the result is returned with execution evidence and an audit
+record.
 
-## 🖥️ Living 3D AI Entity Desktop Shell
+## How it works
 
-M.O.N.D.A.Y. features a **Python + WebGL Native Desktop Application Shell (`app.py` & `ui/index.html`)** rendering the living molten gold AI entity in real time:
-- **Frameless OS Window**: Borderless window execution (`frameless=True`) with native JavaScript bridge (`DesktopWindowApi`) supporting `✕` close, `—` minimize, and `Esc` keyboard shortcut.
-- **Dual Presentation Modes**:
-  - **Presence Mode** (Default): Fullscreen 3D WebGL Living Entity with zero app chrome. Entity states (`idle`, `listening`, `thinking`, `speaking`) are communicated 100% visually through an audio-reactive particle field and GLSL Fresnel rim lighting shader. Push-to-talk via Spacebar.
-  - **Console Mode**: Full developer diagnostic console with real-time multi-agent execution logs and command input. Toggleable via `Ctrl+``.
-- **Multi-Turn Clarification Engine (`pending_clarification`)**: Interactive task pausing, candidate disambiguation, SQLite memory caching, and task resumption.
-- **Live Google People API & Outlook COM Contacts**: Native OAuth2 Google Contacts sync (`data/google_token.json`) and Windows Outlook MAPI contacts resolution with zero hardcoded/mock fallback data.
-- **WebGL 3D Engine & LOD Performance Control**: 8,000 particle fields, GLSL Fresnel rim-light core, and torus energy ring. Toggle between High (8,000 p), Balanced (4,000 p), and Battery Saver (1,800 p) with real-time FPS monitoring.
+1. The desktop UI, CLI, or API sends a request to `MasterPlanner`.
+2. The router tries explicit patterns, then a sufficiently confident intent
+   classification.
+3. If those stages decline, optional local model assistance may select a skill
+   or answer directly. A configured remote model can only answer; it cannot
+   select or execute a skill.
+4. The selected handler runs. Gated actions pause for confirmation, and
+   non-read-only model suggestions are proposed rather than run automatically.
+5. M.O.N.D.A.Y. returns the result and records the action in local history.
 
----
+## AI and ML capabilities
 
-## Quick Start
+The runtime includes six ML modules: five classical ML components plus an
+explainability module.
 
-### 1. Set up environment
+| Module | What it does |
+|--------|--------------|
+| Intent classification | Routes command language to an intent |
+| Task ETA regression | Estimates duration for confirmation prompts |
+| Memory clustering | Groups stored memories into topics |
+| Association rules | Finds recurring action patterns |
+| Reinforcement-learning router | Learns agent-routing preferences from outcomes |
+| Explainability (XAI) | Calculates feature attributions for model predictions |
 
-```bash
-# From the M.O.N.D.A.Y/ directory
-python -m venv .venv
+For CLO mapping, datasets, evaluation methodology, and academic evidence, see
+[MONDAY_ACADEMIC.md](MONDAY_ACADEMIC.md). The implementation details are in
+[MONDAY_TECHNICAL.md](MONDAY_TECHNICAL.md).
 
-# Windows
-.venv\Scripts\activate
+## Technology
 
-# macOS / Linux
-source .venv/bin/activate
+- **Python** assistant runtime, agents, and ML
+- **FastAPI** REST API
+- **scikit-learn**, NumPy, pandas, and mlxtend for ML workflows
+- **SQLite** for local application data
+- **HTML, CSS, JavaScript, and WebGL/Three.js** for the desktop interface
 
-pip install -r requirements.txt
+## Install on Windows
+
+1. Install [Python 3.12](https://www.python.org/downloads/) and Git. During
+   Python setup, enable the Python launcher if the installer offers that option.
+2. Open PowerShell and clone the project:
+
+   ```powershell
+   git clone https://github.com/sambhav-007/M.O.N.D.A.Y.git
+   cd M.O.N.D.A.Y
+   ```
+
+3. Create an isolated environment, activate it, and install dependencies:
+
+   ```powershell
+   py -3.12 -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   python -m pip install --upgrade pip
+   pip install -r requirements.txt
+   ```
+
+4. Start the desktop app:
+
+   ```powershell
+   py -3.12 app.py
+   ```
+
+   If the desktop window is unavailable, the same interface is served by the
+   local API at `http://127.0.0.1:8000/app`. Start the API directly with:
+
+   ```powershell
+   py -3.12 -m uvicorn api.main:app --host 127.0.0.1 --port 8000
+   ```
+
+   Interactive API documentation is at `http://127.0.0.1:8000/docs`.
+
+For a terminal session instead, run `py -3.12 cli.py`.
+
+## Configuration
+
+The default app can be explored without adding API keys. Optional settings are
+documented in [.env.example](.env.example). To customize them, copy the file
+and edit `.env`:
+
+```powershell
+Copy-Item .env.example .env
 ```
 
-### 2. Copy environment variables
+Never commit `.env` or real credentials. Ollama is optional for local language
+model assistance; remote model access and SMTP email require separate setup.
+See the [technical configuration guide](MONDAY_TECHNICAL.md#quick-start) for
+more detail.
 
-```bash
-cp .env.example .env
-```
+## Security and privacy
 
-### 3. Run individual ML modules
+- The core runtime and local model path can operate on-device.
+- Online search, browser speech recognition, SMTP, and a configured remote model
+  may send requests or data to their respective providers. Review integrations
+  before using them with sensitive information.
+- Approval-gated actions require an explicit confirmation; model output does
+  not grant permission to execute a gated action.
+- Action history is stored locally. Keep credentials in `.env`, which must not
+  be committed.
 
-```bash
-# Component 2.1 — Intent Classifier (CLO04)
-python -m ml.intent_classifier
+See the [technical guide](MONDAY_TECHNICAL.md#status--known-limitations) and
+[product requirements](MONDAY_PRD.md) for implementation details.
 
-# Component 2.2 — Task ETA Regression (CLO03)
-python -m ml.task_eta_regression
+## Known limitations
 
-# Component 2.3 — Memory Clustering (CLO04)
-python -m ml.memory_clustering
+- Browser speech recognition availability and connectivity depend on the
+  browser and operating system.
+- WhatsApp can open a chat with a message drafted; the user must press Send.
+- Google People API and Outlook contacts integrations are present in code but
+  inactive without their optional dependencies and setup.
+- Meeting-audio capture and voice cloning are not implemented as working
+  features.
 
-# Component 2.4 — Association Rule Mining (CLO05)
-python -m ml.association_rules
+## Roadmap
 
-# Component 2.5 — RL Agent Router (CLO05)
-python -m ml.rl_router
+See the [community roadmap](ROADMAP.md) for proposed priorities and ways to
+shape them. Detailed implementation notes are preserved in
+[ROADMAP_ENGINEERING.md](ROADMAP_ENGINEERING.md).
 
-# Component 2.6 — XAI Bonus (CLO02/CLO06)
-python -m ml.xai_explainer
-```
+## Contributing
 
-### 4. Start the FastAPI demo server
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup,
+testing, and pull request guidance. Please report bugs and propose changes in
+[GitHub Issues](https://github.com/sambhav-007/M.O.N.D.A.Y/issues).
 
-```bash
-uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
-```
+## Contributors
 
-Then open **http://localhost:8000/docs** for the interactive Swagger UI.
-
----
-
-## API Endpoints
-
-| Method | Endpoint | Component | Description |
-|--------|----------|-----------|-------------|
-| `GET` | `/` | — | Health check |
-| `POST` | `/intent/classify` | 2.1 | Classify command intent |
-| `POST` | `/task/predict-eta` | 2.2 | Predict task completion time |
-| `GET` | `/memory/clusters` | 2.3 | Get memory topic clusters |
-| `GET` | `/workflows/rules` | 2.4 | Get top workflow rules |
-| `POST` | `/router/decide` | 2.5 | RL bandit routing decision |
-| `GET` | `/clo-map` | — | Academic CLO mapping reference |
-
-### Example: Classify Intent
-
-```bash
-curl -X POST http://localhost:8000/intent/classify \
-  -H "Content-Type: application/json" \
-  -d '{"command": "please summarize the quarterly report PDF", "confidence_threshold": 0.65}'
-```
-
-Response:
-```json
-{
-  "command": "please summarize the quarterly report PDF",
-  "predicted_intent": "document_intel",
-  "confidence": 0.9213,
-  "llm_fallback_required": false,
-  "component": "2.1 — Intent Classifier",
-  "clo": "CLO04"
-}
-```
-
-### Example: Predict Task ETA
-
-```bash
-curl -X POST http://localhost:8000/task/predict-eta \
-  -H "Content-Type: application/json" \
-  -d '{"task_type": "browser", "agent_involved": "browser", "step_count": 7, "time_of_day_h": 14.5}'
-```
-
----
-
-## Evaluation Metrics (per module)
-
-### Component 2.1 — Intent Classifier
-- **Confusion matrix** (6×6)
-- **Accuracy, Precision, Recall, F1** per class
-- **Macro-averaged F1** for model comparison
-
-### Component 2.2 — Task ETA Regression
-- **MAE** (Mean Absolute Error)
-- **MSE** (Mean Squared Error)
-- **RMSE** (Root Mean Squared Error)
-- **R² Score**
-
-### Component 2.3 — Memory Clustering
-- **Silhouette Score** per method
-- Cluster size distribution
-- PCA variance explained
-
-### Component 2.4 — Association Rules
-- **Support** (frequency)
-- **Confidence** (accuracy of rule)
-- **Lift** (strength vs. random)
-- Apriori vs. FP-Growth runtime comparison
-
-### Component 2.5 — RL Router
-- **Cumulative reward** over time vs. fixed baseline
-- **Regret curve**
-- Learned Q-values per routing action
-
----
-
-## Tech Stack
-
-All libraries are within the course-approved ecosystem:
-
-| Library | Version | Purpose |
-|---------|---------|---------|
-| `scikit-learn` | ≥1.4 | All classical ML (classify, regression, cluster) |
-| `pandas` | ≥2.1 | Data manipulation and feature engineering |
-| `numpy` | ≥1.26 | Numerical computation |
-| `mlxtend` | ≥0.23 | Apriori and FP-Growth |
-| `shap` | ≥0.44 | XAI explanations (bonus) |
-| `fastapi` | ≥0.111 | Demo REST API server |
-| `rich` | ≥13.7 | Beautiful console output |
-
----
-
-## Team
-
-| Name | Role | Speciality |
-|------|------|------------|
-| **Siddhant Bhatia** | Founder & Lead Architect | Core vision, coordination |
-| **Sambhav Sehgal** | AI & Intelligence Lead | Models, reasoning, CLO04 |
-| **Samarth Sharma** | ML Engineer | Neural systems, CLO03/05 |
-| **Shivansh Chandel** | Infrastructure & Platform | Security, distribution |
-
-**Course Coordinator**: Dr. Priyanka Gupta
-**Session**: July–December 2026
-
----
+- Siddhant Bhatia
+- Sambhav Sehgal
+- Samarth Sharma
+- Shivansh Chandel
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+No `LICENSE` file is currently present, so the project has not yet declared an
+open-source license. A license should be chosen and added before public launch;
+do not assume that reuse or redistribution is permitted.
