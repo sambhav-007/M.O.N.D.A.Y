@@ -16,6 +16,7 @@ from __future__ import annotations
 import io
 import os
 import sys
+import asyncio
 
 # Force Windows console stdout/stderr to UTF-8 with errors='replace'
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
@@ -45,7 +46,7 @@ import threading
 import time
 
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -53,6 +54,8 @@ from pydantic import BaseModel, Field
 from core.planner import MasterPlanner
 from core.security import get_action_history
 from ml.intent_classifier import predict_intent
+from api.audio_stream import PcmVad, pcm_duration_seconds
+from api.duplex import DuplexSession
 
 warnings.filterwarnings("ignore")
 
@@ -121,6 +124,7 @@ class ExecuteRequest(BaseModel):
             "then send 'yes'). This flag cannot grant that approval."
         ),
     )
+    context: Dict[str, Any] = Field(default_factory=dict, description="Optional active-window and screen context")
 
 
 class OrganizeRequest(BaseModel):
@@ -207,7 +211,7 @@ def execute_command(req: ExecuteRequest) -> Dict[str, Any]:
     Security Tier Check, and dispatches to the correct worker agent.
     """
     planner = get_planner()
-    return planner.process_command(req.command, user_approved=req.user_approved)
+    return planner.process_command(req.command, user_approved=req.user_approved, context=req.context)
 
 
 #: Sent when the pipeline has produced nothing for this long, so a proxy or a
@@ -218,6 +222,8 @@ _HEARTBEAT_SECONDS = 10.0
 #: How long to wait for the pipeline thread after the queue goes quiet. Bounded
 #: so a wedged handler cannot pin a request open indefinitely.
 _STREAM_TIMEOUT_SECONDS = 600.0
+_MAX_AUDIO_FRAME_BYTES = 256 * 1024
+_MAX_SCREEN_FRAME_BYTES = 4 * 1024 * 1024
 
 
 def _sse(event: str, data: Dict[str, Any]) -> str:
@@ -265,6 +271,7 @@ def stream_command(req: ExecuteRequest) -> StreamingResponse:
             result = planner.process_command(
                 req.command,
                 user_approved=req.user_approved,
+                context=req.context,
                 on_event=lambda kind, payload: events.put((kind, payload)),
             )
             events.put(("result", result))
@@ -304,6 +311,114 @@ def stream_command(req: ExecuteRequest) -> StreamingResponse:
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.websocket("/agent/audio")
+async def realtime_audio(websocket: WebSocket) -> None:
+    """Receive binary 16 kHz PCM frames and report speech activity.
+
+    Text frames are treated as control messages and echoed as JSON. Binary
+    frames never leave the process; this endpoint is transport plumbing for a
+    future offline STT stream and provides immediate barge-in detection today.
+    """
+    await websocket.accept()
+    vad = PcmVad()
+    total_audio = 0.0
+    try:
+        while True:
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
+            if message.get("bytes") is not None:
+                pcm = message["bytes"]
+                total_audio += pcm_duration_seconds(pcm)
+                await websocket.send_json({
+                    "event": "speech_activity",
+                    "speech": vad.is_speech(pcm),
+                    "duration_seconds": round(total_audio, 3),
+                })
+            elif message.get("text") == "stop":
+                await websocket.send_json({"event": "stopped", "duration_seconds": round(total_audio, 3)})
+                break
+    except WebSocketDisconnect:
+        pass
+
+
+@app.websocket("/agent/duplex")
+async def realtime_duplex(websocket: WebSocket) -> None:
+    """Unified PCM, screen-keyframe, context, and interruption channel.
+
+    JSON messages are shaped as ``{"type": "frame", "data": "data:image/jpeg;base64,..."}``,
+    ``{"type": "context", "data": {...}}``, or ``{"type": "cancel"}``.
+    Binary messages are 16-bit mono PCM frames at 16 kHz.
+    """
+    await websocket.accept()
+    session = DuplexSession()
+    try:
+        while True:
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
+            if message.get("bytes") is not None:
+                if len(message["bytes"]) > _MAX_AUDIO_FRAME_BYTES:
+                    await websocket.send_json({"event": "error", "error": "AUDIO_FRAME_TOO_LARGE"})
+                    continue
+                await websocket.send_json(session.audio(message["bytes"]))
+                continue
+            text = message.get("text", "")
+            if not text:
+                continue
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError:
+                await websocket.send_json({"event": "error", "error": "INVALID_MESSAGE"})
+                continue
+            kind = payload.get("type")
+            if kind == "frame":
+                frame_result = session.frame(str(payload.get("data", "")))
+                if frame_result.get("bytes", 0) > _MAX_SCREEN_FRAME_BYTES:
+                    await websocket.send_json({"event": "error", "error": "SCREEN_FRAME_TOO_LARGE"})
+                else:
+                    await websocket.send_json(frame_result)
+            elif kind == "context":
+                await websocket.send_json(session.update_context(payload.get("data", {})))
+            elif kind == "cancel":
+                session.cancelled = True
+                await websocket.send_json({"event": "cancelled"})
+                break
+            elif kind == "stop":
+                await websocket.send_json({"event": "stopped", "cancelled": session.cancelled})
+                break
+            elif kind == "speak":
+                from voice import tts
+                from pathlib import Path
+                output = Path("data/staging/duplex_speech.wav")
+                spoken = tts.synthesize(str(payload.get("text", "")), output)
+                if not spoken.ok:
+                    await websocket.send_json({"event": "tts_error", "error": spoken.error, "detail": spoken.detail})
+                    continue
+                await websocket.send_json({"event": "tts_started", "engine": spoken.engine, "format": "wav"})
+                for chunk in tts.iter_pcm_chunks(spoken.path):
+                    await websocket.send_bytes(chunk)
+                await websocket.send_json({"event": "tts_finished"})
+            elif kind == "command":
+                command = str(payload.get("command", "")).strip()
+                if not command:
+                    await websocket.send_json({"event": "error", "error": "EMPTY_COMMAND"})
+                    continue
+                planner = get_planner()
+                await websocket.send_json({"event": "command_started", "command": command})
+                result = await asyncio.to_thread(
+                    planner.process_command,
+                    command,
+                    context=session.context_for_command(),
+                    on_event=lambda event, data: None,
+                )
+                await websocket.send_json({"event": "result", "data": result})
+            else:
+                await websocket.send_json({"event": "error", "error": "UNKNOWN_MESSAGE_TYPE"})
+    except WebSocketDisconnect:
+        pass
 
 
 @app.post("/intent/classify", tags=["2.1 Intent Classifier (CLO04)"])
@@ -449,6 +564,32 @@ async def proactive_suggestions() -> Dict[str, Any]:
 async def action_history(limit: int = 30) -> List[Dict[str, Any]]:
     """Returns the persistent action audit log."""
     return get_action_history(limit=limit)
+
+
+@app.get("/agent/self-model", tags=["Operational Introspection"])
+async def self_model() -> Dict[str, Any]:
+    """Describe observable runtime state; this does not claim consciousness."""
+    return get_planner().self_model.snapshot()
+
+
+@app.get("/agent/capabilities", tags=["Operational Introspection"])
+async def capabilities() -> Dict[str, Any]:
+    """Report installed/configured runtime features without probing the network."""
+    from core.capabilities import runtime_capabilities
+    return runtime_capabilities()
+
+
+@app.post("/agent/self-model/verify", tags=["Operational Introspection"])
+async def verify_self_model() -> Dict[str, Any]:
+    """Run the bounded workspace syntax check used by evolution proposals."""
+    return get_planner().self_model.verify_workspace()
+
+
+@app.get("/agent/proactive/notifications", tags=["Proactive Intelligence"])
+async def proactive_notifications(limit: int = 20) -> Dict[str, Any]:
+    """Return notifications emitted by the background autonomy daemon."""
+    planner = get_planner()
+    return {"notifications": planner.autonomy_daemon.recent_notifications(limit)}
 
 
 # ── Classic ML Endpoints ───────────────────────────────────────────────────────

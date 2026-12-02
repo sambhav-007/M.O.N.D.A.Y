@@ -12,6 +12,7 @@ Executes real desktop OS operations on Windows/macOS/Linux:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -359,13 +360,40 @@ class ComputerAgent:
         "✓ System volume set". It now waits for the exit status and reports what
         that status was.
         """
-        if sys.platform != "win32":
-            return AgentResult.unsupported(
-                "set the system volume on this platform",
-                detail="The keypress mechanism is Windows-only.",
-            ).as_dict()
-
         pct = max(0, min(100, int(percentage)))
+        if sys.platform.startswith("linux"):
+            try:
+                proc = subprocess.run(
+                    ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{pct}%"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                if proc.returncode == 0:
+                    return AgentResult.ok(
+                        f"System volume set to {pct}%.",
+                        evidence=ProcessExit(command="wpctl set-volume", returncode=0),
+                        data={"volume": pct, "platform": "linux"},
+                    ).as_dict()
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                pass
+            return AgentResult.not_configured("Linux volume control", needs="wpctl (WirePlumber)").as_dict()
+        if sys.platform == "darwin":
+            try:
+                proc = subprocess.run(
+                    ["osascript", "-e", f"set volume output volume {pct}"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                if proc.returncode == 0:
+                    return AgentResult.ok(
+                        f"System volume set to {pct}%.",
+                        evidence=ProcessExit(command="osascript set volume", returncode=0),
+                        data={"volume": pct, "platform": "macos"},
+                    ).as_dict()
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                pass
+            return AgentResult.not_configured("macOS volume control", needs="osascript").as_dict()
+        if sys.platform != "win32":
+            return AgentResult.unsupported("set the system volume on this platform").as_dict()
+
         ps_cmd = (
             f"$wsh = New-Object -ComObject WScript.Shell; "
             f"1..50 | % {{ $wsh.SendKeys([char]174) }}; "
@@ -437,7 +465,48 @@ class ComputerAgent:
         without a helper (pycaw, nircmd, an AudioDeviceCmdlets module), none of
         which is installed here. So the honest answer is that it cannot be read.
         """
+        if sys.platform.startswith("linux"):
+            try:
+                proc = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], capture_output=True, text=True, timeout=5)
+                match = re.search(r"Volume:\s+(0?\.\d+)", proc.stdout)
+                if proc.returncode == 0 and match:
+                    volume = round(float(match.group(1)) * 100)
+                    return AgentResult.ok(
+                        f"System volume is currently at {volume}%.",
+                        evidence=SystemQuery(source="wpctl", detail=f"{volume}%"),
+                        data={"volume": volume, "platform": "linux"},
+                    ).as_dict()
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                pass
+            return AgentResult.not_configured("Linux volume reading", needs="wpctl (WirePlumber)").as_dict()
+        if sys.platform == "darwin":
+            try:
+                proc = subprocess.run(["osascript", "-e", "output volume of (get volume settings)"], capture_output=True, text=True, timeout=5)
+                if proc.returncode == 0 and proc.stdout.strip().isdigit():
+                    volume = int(proc.stdout.strip())
+                    return AgentResult.ok(
+                        f"System volume is currently at {volume}%.",
+                        evidence=SystemQuery(source="osascript", detail=f"{volume}%"),
+                        data={"volume": volume, "platform": "macos"},
+                    ).as_dict()
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                pass
+            return AgentResult.not_configured("macOS volume reading", needs="osascript").as_dict()
         if sys.platform == "win32":
+            try:
+                from pycaw.pycaw import AudioUtilities  # type: ignore
+
+                device = AudioUtilities.GetSpeakers()
+                endpoint = device.EndpointVolume
+                volume = round(float(endpoint.GetMasterVolumeLevelScalar()) * 100)
+                muted = bool(endpoint.GetMute())
+                return AgentResult.ok(
+                    f"✓ System volume is currently at {volume}%.",
+                    evidence=SystemQuery(source="Windows Core Audio", detail=f"{volume}%"),
+                    data={"volume": volume, "muted": muted},
+                ).as_dict()
+            except Exception:
+                pass
             try:
                 ps_cmd = (
                     "[Math]::Round((Get-CimInstance -ClassName Win32_AudioDevice "
@@ -492,8 +561,11 @@ class ComputerAgent:
         try:
             hostname = socket.gethostname()
             local_ip = socket.gethostbyname(hostname)
-        except Exception:
-            local_ip = "127.0.0.1"
+        except Exception as exc:
+            return AgentResult.failed(
+                f"I couldn't determine this machine's local IP address: {exc}",
+                error="LOCAL_IP_UNAVAILABLE",
+            ).as_dict()
 
         log_action("get_network_info", local_ip, 1, "success", self.name)
         return AgentResult.ok(

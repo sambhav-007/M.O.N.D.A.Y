@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from core.contracts import AgentResult, ProcessExit
+from core.sandbox import run_python_script
 from core.security import log_action
 
 SCRATCH_DIR = Path("data") / "scratch"
@@ -196,9 +197,6 @@ if __name__ == "__main__":
         """
         attempt = 0
         error_context = None
-        env_dict = dict(os.environ)
-        env_dict["PYTHONIOENCODING"] = "utf-8"
-
         domain, func_name, params = self._extract_domain_and_params(user_prompt)
 
         # Honest failure instead of fabricated "generalized dynamic task": only
@@ -233,12 +231,9 @@ if __name__ == "__main__":
                 with open(temp_script, "w", encoding="utf-8") as f:
                     f.write(script_code)
 
-                proc = subprocess.run(
-                    [sys.executable, str(temp_script)],
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                    env=env_dict,
+                proc = run_python_script(
+                    temp_script, timeout=20,
+                    env={"PYTHONIOENCODING": "utf-8"},
                 )
 
                 if proc.returncode == 0:

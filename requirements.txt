@@ -95,6 +95,10 @@ vosk>=0.3.45          # Offline STT. Needs a model too, ~40 MB, NOT committed:
                       #   https://alphacephei.com/vosk/models
                       #   vosk-model-small-en-us-0.15 → models/vosk-model-small-en-us
                       # or point MONDAY_VOSK_MODEL somewhere else.
+                      # Optional microphone capture for real meeting recording.
+                      # sounddevice>=0.5.0
+                    # Optional offline screen OCR. Requires the Tesseract executable on PATH.
+                    # pytesseract>=0.3.13
 #
 # Piper is the better-sounding option and is deliberately NOT listed: it is
 # GPL-3.0, which is a licence decision rather than a dependency choice. To use

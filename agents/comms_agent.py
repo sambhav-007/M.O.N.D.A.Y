@@ -879,7 +879,6 @@ class CommunicationAgent:
         outlook_contacts = scan_outlook_com_contacts("")
         if outlook_contacts:
             return outlook_contacts
-        return [
-            {"name": "Siddhant Bhatia", "email": "siddhant@example.com", "source": "local_contacts"},
-            {"name": "John Doe", "email": "john@example.com", "source": "local_contacts"},
-        ]
+        # An empty result is truthful. Sample contacts can cause a real message
+        # to be addressed to a person who does not exist on this machine.
+        return []

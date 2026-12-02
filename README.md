@@ -157,6 +157,23 @@ model assistance; remote model access and SMTP email require separate setup.
 See the [technical configuration guide](MONDAY_TECHNICAL.md#quick-start) for
 more detail.
 
+### Optional capability bundles
+
+Install only the optional dependencies you need:
+
+```powershell
+pip install -e ".[integrations]"
+pip install -e ".[voice]"
+pip install -e ".[vision]"
+pip install -e ".[retrieval]"
+```
+
+For browser automation, install Chromium with
+`python -m playwright install chromium`. Use `pip install -e ".[all]"` to
+install every optional dependency. Local OCR also requires the Tesseract
+executable. `GET /agent/capabilities` reports which packages, models, binaries,
+and credentials are available.
+
 ## Security and privacy
 
 - The core runtime and local model path can operate on-device.
