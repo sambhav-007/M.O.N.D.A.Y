@@ -86,8 +86,13 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
         offline=True,
     ))
 
-    def create_desktop_folder(name: str = "NewFolder", **_: Any) -> Dict[str, Any]:
-        return planner.computer_agent.create_folder(name)
+    def create_desktop_folder(name: str = "", **_: Any) -> Dict[str, Any]:
+        clean_name = name.strip().strip("\"'")
+        if not clean_name:
+            return AgentResult.failed(
+                "What should I name the desktop folder?", error="NO_FOLDER_NAME"
+            ).as_dict()
+        return planner.computer_agent.create_folder(clean_name)
 
     registry.register(Skill(
         name="create_desktop_folder",
@@ -116,7 +121,10 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
 
     def rename_folder(source: str = "", name: str = "", **_: Any) -> Dict[str, Any]:
         if source.strip().lower() in {"", "that folder", "the folder", "this folder"}:
-            source = str(desktop_path() / "NewFolder")
+            return AgentResult.failed(
+                "Which existing folder should I rename? Give me its path.",
+                error="NO_SOURCE_FOLDER",
+            ).as_dict()
         elif "\\" not in source and "/" not in source and ":" not in source:
             source = str(desktop_path() / source.strip())
         return planner.computer_agent.rename_folder(source, name)

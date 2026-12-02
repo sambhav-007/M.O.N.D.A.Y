@@ -103,7 +103,7 @@ class TestFullSystemArchitecture:
         audio_agent = AudioSummarizerAgent()
         res = audio_agent.stop_meeting_recording_and_summarize()
         assert res.get("success") is False
-        assert res.get("error") == "NOT_IMPLEMENTED"
+        assert res.get("error") == "NO_ACTIVE_RECORDING"
         assert "No speech transcripts were captured" not in res.get("message", "")
 
     def test_coder_agent_real_error_handling(self):

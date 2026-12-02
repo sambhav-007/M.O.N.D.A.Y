@@ -449,8 +449,15 @@ def test_the_ui_prefers_a_natural_voice_and_human_pacing():
     html = INDEX.read_text(encoding="utf-8")
     assert "Microsoft Aria Online (Natural)" in html
     assert "Microsoft Jenny Online (Natural)" in html
-    assert "u.rate = 0.98" in html
-    assert "u.pitch = 1.02" in html
+    assert "u.rate = 0.93 + variation" in html
+    assert "u.pitch = 1.03 +" in html
+
+
+def test_the_ui_speaks_sentence_chunks_with_turn_taking_pauses():
+    html = INDEX.read_text(encoding="utf-8")
+    assert "speechQueue" in html
+    assert "speakNextSentence" in html
+    assert "sentence.endsWith('?') ? 180 : 110" in html
 
 
 def test_multiline_results_preserve_help_menu_formatting():

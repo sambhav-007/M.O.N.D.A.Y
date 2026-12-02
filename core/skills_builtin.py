@@ -621,9 +621,10 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
     def chitchat(**_: Any) -> Dict[str, Any]:
         return AgentResult.ok(
             "Hello! I am M.O.N.D.A.Y., your Modular Operational Neural Desktop "
-            "Assistant. How can I help you today?",
+            "Assistant. I can answer questions, work with files, search current "
+            "information, and help you study. What would you like to explore?",
             evidence=SystemQuery(source="planner", detail="chitchat"),
-            data={"intent": "chitchat", "speech": "Hello! How can I help?"},
+            data={"intent": "chitchat", "speech": "Hello! What would you like to explore?"},
         ).as_dict()
 
     registry.register(Skill(
@@ -632,6 +633,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
         description="Greetings and small talk",
         patterns=[
             "hello", "hi", "hey", "yo", "hello monday", "hi monday", "hey monday",
+            "hey what are you monday", "hi what are you monday", "hello what are you monday",
             "good (morning|afternoon|evening|day)",
             "how are you", "how are you doing", "how's it going",
             "who are you", "what are you", "what is your name", "your name",
@@ -720,6 +722,80 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
             "i'm called {name}",
         ],
         handler=set_user_name,
+        tier=1,
+        offline=True,
+    ))
+
+    def study_cross_questions(topic: str = "", _command: str = "", **_: Any) -> Dict[str, Any]:
+        subject = (topic or _command).strip().strip("\"'") or "that subject"
+        planner.pending_clarification = {
+            "type": "study_quiz",
+            "step": "quiz_answer",
+            "topic": subject,
+            "question_number": 1,
+        }
+        return {
+            "success": True,
+            "pending_clarification": True,
+            "quiz_topic": subject,
+            "question_number": 1,
+            "message": f"Let's explore {subject}. Question 1: What is the central idea or definition you want to be tested on?",
+            "speech": f"Let's explore {subject}. What is its central idea?",
+        }
+
+    registry.register(Skill(
+        name="study_cross_questions",
+        read_only=True,
+        description="Ask interactive cross-questions about a study topic",
+        patterns=[
+            "quiz me on {topic}",
+            "ask me questions about {topic}",
+            "cross question me on {topic}",
+            "test me on {topic}",
+            "help me prepare for an exam on {topic}",
+        ],
+        handler=study_cross_questions,
+        tier=1,
+        offline=True,
+    ))
+
+    def market_clarification(_command: str = "", **_: Any) -> Dict[str, Any]:
+        planner.pending_clarification = {
+            "type": "market_scope",
+            "step": "market_scope",
+            "original_command": _command,
+        }
+        return {
+            "success": False,
+            "pending_clarification": True,
+            "message": (
+                "I can help research stocks, but 'best' depends on your timeframe "
+                "and risk. Do you want short-term momentum, long-term fundamentals, "
+                "or a comparison of specific tickers?"
+            ),
+            "speech": "Which timeframe and risk profile should I use?",
+            "error": "NEEDS_MARKET_SCOPE",
+        }
+
+    registry.register(Skill(
+        name="market_research_scope",
+        read_only=True,
+        description="Clarify timeframe and risk before researching stock performance",
+        patterns=[
+            "best performing stocks",
+            "best performing stocks in {topic}",
+            "best overperforming stocks in {topic}",
+            "tell me about the best overperforming stocks in {topic}",
+            "tell me about the best performing stocks in {topic}",
+            "tell me a stock in {topic} which has the potential to be a multi bagger",
+            "tell me a stock in {topic} that has the potential to be a multibagger",
+            "which {topic} stock has multi bagger potential",
+            "which stock in {topic} has multi bagger potential",
+            "top stocks to buy",
+            "which stocks should i buy",
+            "best stocks in the {topic} market",
+        ],
+        handler=market_clarification,
         tier=1,
         offline=True,
     ))

@@ -50,7 +50,9 @@ from core.timers import TimerService
 
 from core.cognitive import CognitiveResponseDict, TriModelCognitiveEngine
 from core.contacts import ContactMixin
-from core.contracts import AgentResult, ModelAnswered
+from core.contracts import AgentResult, ModelAnswered, verify_result_evidence
+from core.context import context_prompt, normalize_context
+from core.self_model import SelfModel
 from core.email_flow import EmailMixin
 from core.help import (
     HELP_TRIGGERS,
@@ -100,6 +102,8 @@ _APPROVAL_STEPS = frozenset({"confirm_action", "confirm_send"})
 _NEW_TOPIC_MARKERS = (
     "screen", "where", "weather", "who", "what", "search", "open",
     "capabilities", "tell me", "how", "show", "bitcoin", "crypto",
+    "remember", "recall", "save", "set", "create", "organize", "organise",
+    "quiz", "test me", "help me", "stock", "news", "email", "message",
 )
 
 
@@ -204,6 +208,7 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
 
     def __init__(self) -> None:
         self.name = "MasterPlanner"
+        self.self_model = SelfModel(self)
 
         # Initialize Worker Agents, Tool Registry & Proactive Autonomy Daemon
         self.voice_agent = VoiceAgent()
@@ -337,7 +342,7 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
             "geo_location": geo_info,
             "city": geo_info.get("city", "Unknown"),
             "country": geo_info.get("country", "Unknown"),
-            "public_ip": geo_info.get("query", "127.0.0.1"),
+            "public_ip": geo_info.get("query", ""),
         }
         self.boot_context = boot_data
         location_str = f"{boot_data['city']}, {boot_data['country']}" if geo_info.get("city") else "Local Environment"
@@ -349,6 +354,7 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         command: str,
         user_approved: bool = False,
         on_event: Optional[Any] = None,
+        context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Main execution pipeline for a user command:
@@ -368,6 +374,7 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         """
         emit = _event_sink(on_event)
         cmd = command.strip()
+        client_context = normalize_context(context)
         if not cmd:
             return {"success": False, "error": "Command is empty."}
 
@@ -393,6 +400,12 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         # Step 0: Auto-Memory Extraction & Context Pre-fetching
         self.memory_agent.auto_extract_and_remember(cmd)
         context_memories = self.memory_agent.get_contextual_memories(cmd)
+        if client_context:
+            context_memories.append({
+                "key": "client_context",
+                "value": context_prompt(client_context),
+                "topic": "client_context",
+            })
 
         # Step 0.1: Check for Multi-Turn Pending Clarification State
         abandon_notice = ""
@@ -419,6 +432,12 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
                 # a later "yes" answers a question that no longer exists.
                 if is_gate:
                     abandon_notice = self._announce_cancelled_gate(pending)
+                elif pending.get("type") in {"market_scope", "study_quiz"}:
+                    abandon_notice = (
+                        "I set aside the previous "
+                        f"{pending.get('type', 'question').replace('_', ' ')} "
+                        "so I can handle this new command."
+                    )
             else:
                 return self._resolve_clarification(cmd)
 
@@ -514,6 +533,7 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
             cmd, intent, user_approved, confidence, emit=emit,
             memories=context_memories,
         )
+        tool_result = verify_result_evidence(tool_result)
 
         # Step 4: Reward feedback to the arm that was actually pulled.
         # This used to hardcode `ROUTING_ACTIONS.index("direct_dispatch")` on both
@@ -650,6 +670,39 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
             return self._resolve_llm_proposal(clarification, raw_ans)
         if c_step == "get_contact_number":
             return self._resolve_contact_number(clarification, raw_ans)
+        if c_step == "quiz_answer":
+            topic = clarification.get("topic", "the topic")
+            number = int(clarification.get("question_number", 1)) + 1
+            self.pending_clarification = {
+                **clarification, "question_number": number,
+            }
+            return {
+                "user_command": user_response,
+                "clarification_resumed": True,
+                "execution_result": {
+                    "success": True,
+                    "pending_clarification": True,
+                    "quiz_topic": topic,
+                    "question_number": number,
+                    "message": f"Good starting point. Question {number}: What is one practical example or application of {topic}?",
+                    "speech": f"Next question: give one practical example of {topic}.",
+                },
+            }
+        if c_step == "market_scope":
+            self.pending_clarification = None
+            return {
+                "user_command": user_response,
+                "clarification_resumed": True,
+                "execution_result": {
+                    "success": False,
+                    "error": "MARKET_RESEARCH_REQUIRES_VERIFIED_TICKERS",
+                    "message": (
+                        "Thanks. I will need specific tickers or a defined market "
+                        "screen before fetching data. I won't present a random web "
+                        "advertisement as investment advice."
+                    ),
+                },
+            }
         return self._resolve_email_clarification(clarification, user_response)
 
 

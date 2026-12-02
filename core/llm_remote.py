@@ -83,10 +83,13 @@ class RemoteAnswerStage:
     find no route from here to a skill, and there is none to find.
     """
 
-    #: Named in the evidence, so "which model said this" is answerable.
-    model = "gemini-1.5-flash"
+    #: Named in the evidence, so "which model said this" is answerable. A
+    #: user-provided compatible endpoint can identify its own model; MONDAY
+    #: never labels an unavailable GPT/Astra model as active by default.
+    model = os.environ.get("MONDAY_REMOTE_MODEL", "gemini-1.5-flash")
 
     def __init__(self, enabled: Optional[bool] = None) -> None:
+        self.model = os.environ.get("MONDAY_REMOTE_MODEL", type(self).model)
         #: `MONDAY_REMOTE_LLM=off` switches it off even with a key present — the
         #: same escape hatch `MONDAY_LLM=off` gives stage 3, so a demo can
         #: guarantee nothing leaves the machine.

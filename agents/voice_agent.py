@@ -117,7 +117,7 @@ class VoiceAgent:
         from voice import tts
 
         output_path = self.root_dir / "data" / "staging" / "temp_speech.wav"
-        spoken = tts.synthesize(text, output_path)
+        spoken = tts.synthesize(tts.humanize_text(text), output_path)
 
         if not spoken.ok:
             log_action("voice_speak", text[:60], 1, "failed", self.name,

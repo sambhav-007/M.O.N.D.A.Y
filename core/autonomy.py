@@ -25,12 +25,14 @@ class AutonomyDaemon:
         self.check_interval = check_interval_seconds
         self.running = False
         self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
         self.notifications: List[Dict[str, Any]] = []
 
     def start(self) -> None:
         """Starts the background autonomy thread."""
         if not self.running:
             self.running = True
+            self._stop_event.clear()
             self._thread = threading.Thread(target=self._run_daemon, daemon=True)
             self._thread.start()
             print("🤖 Proactive Background Autonomy Daemon Started.")
@@ -38,6 +40,7 @@ class AutonomyDaemon:
     def stop(self) -> None:
         """Stops the background autonomy thread."""
         self.running = False
+        self._stop_event.set()
 
     def scan_and_organize_downloads(self) -> Dict[str, Any]:
         """
@@ -90,4 +93,8 @@ class AutonomyDaemon:
                 self.scan_and_organize_downloads()
             except Exception:
                 pass
-            time.sleep(self.check_interval)
+            self._stop_event.wait(self.check_interval)
+
+    def recent_notifications(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """Return recent notifications without exposing mutable internal state."""
+        return [dict(item) for item in self.notifications[-max(0, limit):]]

@@ -11,6 +11,8 @@ Executes persistent memory storage, recall, and topic clustering:
 from __future__ import annotations
 
 import sqlite3
+import re
+import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -75,6 +77,20 @@ class MemoryAgent:
                     last_accessed TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            # Existing installations may have been created before access
+            # tracking was introduced. CREATE TABLE does not migrate an
+            # existing table, so upgrade columns explicitly and preserve rows.
+            memory_columns = {
+                row[1] for row in cursor.execute("PRAGMA table_info(memories)")
+            }
+            if "access_count" not in memory_columns:
+                cursor.execute(
+                    "ALTER TABLE memories ADD COLUMN access_count INTEGER DEFAULT 1"
+                )
+            if "last_accessed" not in memory_columns:
+                cursor.execute(
+                    "ALTER TABLE memories ADD COLUMN last_accessed TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+                )
             # ── Contacts are their own table, and that is the whole point ────
             # A contact used to be a `memories` row like "papa's number" =
             # "+91…", found by `recall`, which is a TF-IDF *similarity* search
@@ -101,7 +117,52 @@ class MemoryAgent:
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS memory_edges (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL,
+                    relation TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    weight REAL DEFAULT 1.0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(source, relation, target)
+                )
+            """)
             conn.commit()
+
+    def add_relationship(self, source: str, relation: str, target: str,
+                         weight: float = 1.0) -> Dict[str, Any]:
+        """Persist a queryable relationship between two entities."""
+        values = tuple(part.strip() for part in (source, relation, target))
+        if not all(values):
+            return AgentResult.failed(
+                "A relationship needs a source, relation, and target.",
+                error="INVALID_RELATIONSHIP",
+            ).as_dict()
+        with sqlite3.connect(MEMORIES_DB_PATH) as conn:
+            conn.execute(
+                "INSERT INTO memory_edges (source, relation, target, weight) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(source, relation, target) "
+                "DO UPDATE SET weight = excluded.weight",
+                (*values, float(weight)),
+            )
+            conn.commit()
+        return AgentResult.ok(
+            f"✓ Linked {values[0]} {values[1]} {values[2]}.",
+            evidence=RecordStored(store="memories.db:memory_edges", key="|".join(values)),
+            data={"source": values[0], "relation": values[1], "target": values[2]},
+        ).as_dict()
+
+    def related_entities(self, entity: str, limit: int = 10) -> List[Dict[str, Any]]:
+        """Return graph neighbors for an entity."""
+        with sqlite3.connect(MEMORIES_DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT source, relation, target, weight FROM memory_edges "
+                "WHERE source = ? COLLATE NOCASE OR target = ? COLLATE NOCASE "
+                "ORDER BY weight DESC LIMIT ?", (entity.strip(), entity.strip(), limit)
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # ── Contacts ─────────────────────────────────────────────────────────────
     def save_contact(
@@ -237,7 +298,7 @@ class MemoryAgent:
         query_clean = query.strip()
         with sqlite3.connect(MEMORIES_DB_PATH) as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT id, key, value, topic FROM memories")
+            cursor.execute("SELECT id, key, value, topic, access_count, last_accessed FROM memories")
             rows = cursor.fetchall()
 
         if not rows:
@@ -263,7 +324,8 @@ class MemoryAgent:
                 data={"query": query_clean, "matches": matched_items},
             ).as_dict()
 
-        # TF-IDF Vector Similarity Search across memories
+        # Combine TF-IDF with lexical overlap so short queries remain useful
+        # even when the sparse vector has little vocabulary.
         corpus = [f"{r[1]} {r[2]} {r[3]}" for r in rows]
         try:
             vectorizer = TfidfVectorizer(stop_words="english")
@@ -274,16 +336,28 @@ class MemoryAgent:
             sims = cosine_similarity(query_vec, corpus_vecs)[0]
             top_indices = sims.argsort()[::-1][:limit]
 
+            query_terms = set(re.findall(r"\w+", query_clean.lower()))
             results = []
             for idx in top_indices:
-                score = float(sims[idx])
+                lexical = len(query_terms & set(re.findall(r"\w+", corpus[idx].lower()))) / max(len(query_terms), 1)
+                # Access frequency is capped and recency decays over roughly
+                # thirty days. These are ranking signals, never substitutes for
+                # lexical relevance, so an old exact fact cannot outrank a new
+                # unrelated row merely because it was read often.
+                try:
+                    age_days = max(0.0, (datetime.now() - datetime.fromisoformat(str(rows[idx][5]))).total_seconds() / 86400.0)
+                except (TypeError, ValueError):
+                    age_days = 30.0
+                recency = math.exp(-age_days / 30.0)
+                frequency = min(1.0, math.log1p(int(rows[idx][4] or 1)) / math.log(10.0))
+                score = min(1.0, float(sims[idx]) * 0.6 + lexical * 0.25 + recency * 0.1 + frequency * 0.05)
                 if score > 0.05 or query_clean.lower() in corpus[idx].lower():
                     r = rows[idx]
                     results.append({
                         "id": r[0], "key": r[1], "value": r[2], "topic": r[3],
-                        "similarity": round(score, 4), "match_method": "tfidf",
+                        "similarity": round(score, 4), "match_method": "hybrid_tfidf_lexical",
                     })
-            method = "tfidf"
+            method = "hybrid_tfidf_lexical"
         except Exception:
             # `similarity: 0.5` here was not a similarity — the vectoriser had
             # failed, nothing was scored, and 0.5 was a constant attached to every
@@ -298,6 +372,13 @@ class MemoryAgent:
             method = "substring_fallback"
 
         msg = f"✓ Recalled {len(results)} memories matching '{query_clean}'." if results else f"Found 0 matching memories for '{query_clean}'."
+        if results:
+            with sqlite3.connect(MEMORIES_DB_PATH) as conn:
+                conn.executemany(
+                    "UPDATE memories SET access_count = access_count + 1, last_accessed = CURRENT_TIMESTAMP WHERE id = ?",
+                    [(item["id"],) for item in results],
+                )
+                conn.commit()
         log_action("recall_memory", query_clean, 1, "success", self.name, {"match_count": len(results)})
         return AgentResult.ok(
             msg,

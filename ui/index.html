@@ -400,13 +400,21 @@
 
     let lastFpsTime = performance.now();
     let frameCount = 0;
+    let uiVisible = true;
+    let lastRenderTime = 0;
+
+    document.addEventListener('visibilitychange', () => {
+      uiVisible = !document.hidden;
+    });
 
     function animate() {
       requestAnimationFrame(animate);
+      const now = performance.now();
+      if (!uiVisible && now - lastRenderTime < 250) return;
+      lastRenderTime = now;
       const t = clock.getElapsedTime();
 
       frameCount++;
-      const now = performance.now();
       if (now - lastFpsTime >= 1000) {
         document.getElementById('fps-counter').innerText = frameCount;
         frameCount = 0;
@@ -545,6 +553,8 @@
       wakeTimer: null,
       lastSpoken: '',
       utterance: null,
+      speechQueue: [],
+      speechTimer: null,
       voices: [],
       preferredVoiceNames: [
         'Microsoft Aria Online (Natural) - English (United States)',
@@ -950,27 +960,56 @@
       speak(text) {
         if (!('speechSynthesis' in window)) return;
         this.stopSpeaking();
-        const clean = (text || '').replace(/[✓❌🔒🤖🗣️🎙️🖥️\[\]]/g, '').trim();
+        // Browser speech is the primary desktop voice path. Normalize result
+        // formatting into pauses so lists and status labels sound conversational.
+        const clean = (text || '')
+          .replace(/[✓❌🔒🤖🗣️🎙️🖥️\[\]]/g, '')
+          .replace(/\s*[:;|]\s*/g, '. ')
+          .replace(/\s*[•*-]\s+/g, '. ')
+          .replace(/\s+/g, ' ')
+          .trim();
         if (!clean) return;
 
         this.lastSpoken = clean;
-        // Set before speaking, not in onstart — see isTalking().
+        // Short utterances sound more natural than one long browser blob: the
+        // engine resets its breath/prosody at sentence boundaries, and the
+        // small pause gives the listener a clear turn-taking cue.
+        this.speechQueue = clean.match(/[^.!?]+[.!?]+|[^.!?]+$/g)
+          ?.map(sentence => sentence.trim()).filter(Boolean) || [clean];
         this.speaking = true;
-        const u = new SpeechSynthesisUtterance(clean);
-        u.voice = this.selectVoice();
-        u.rate = 0.98;
-        u.pitch = 1.02;
-        u.volume = 1.0;
-        u.onstart = () => { this.speaking = true; setEntityMode('talking'); };
-        u.onend = () => { this.speaking = false; this.lastSpoken = ''; this.idle(); };
-        u.onerror = () => { this.speaking = false; this.lastSpoken = ''; this.idle(); };
-        this.utterance = u;
         setEntityMode('talking');
+        this.speakNextSentence();
+      },
+
+      speakNextSentence() {
+        if (!this.speechQueue.length || !this.speaking) {
+          this.speaking = false;
+          this.lastSpoken = '';
+          this.idle();
+          return;
+        }
+        const sentence = this.speechQueue.shift();
+        const u = new SpeechSynthesisUtterance(sentence);
+        u.voice = this.selectVoice();
+        const variation = Math.min(0.025, sentence.length / 4000);
+        u.rate = 0.93 + variation;
+        u.pitch = 1.03 + (sentence.length % 7) * 0.006;
+        u.volume = 0.94;
+        u.onstart = () => { this.speaking = true; setEntityMode('talking'); };
+        u.onend = () => {
+          if (!this.speaking) return;
+          this.speechTimer = setTimeout(() => this.speakNextSentence(), sentence.endsWith('?') ? 180 : 110);
+        };
+        u.onerror = () => { this.speaking = false; this.speechQueue = []; this.lastSpoken = ''; this.idle(); };
+        this.utterance = u;
         window.speechSynthesis.speak(u);
       },
 
       stopSpeaking() {
         if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+        if (this.speechTimer) clearTimeout(this.speechTimer);
+        this.speechTimer = null;
+        this.speechQueue = [];
         this.speaking = false;
         this.lastSpoken = '';
       },
@@ -1120,6 +1159,7 @@
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
+      if (composer) composer.setSize(window.innerWidth, window.innerHeight);
     }
 
     // Do NOT play mondayvoice.mp3 here. It is the fixed reference recording, so
@@ -1340,6 +1380,11 @@
       const cmd = input.value.trim();
       if (!cmd) return;
 
+      const box = document.getElementById('output-box');
+      const userLine = document.createElement('div');
+      userLine.className = 'text-amber-300 border-t border-zinc-800 pt-2 font-bold';
+      userLine.textContent = `user > ${cmd}`;
+      box.appendChild(userLine);
       input.value = '';
       beginPipeline(cmd);
       setEntityMode('thinking');
@@ -1481,6 +1526,11 @@
           if (selectedExecution === activeExecution) renderSelectedExecution(activeExecution);
         }
         showPresenceResult(note);
+        const errorCard = document.createElement('div');
+        errorCard.className = 'bg-red-950/40 p-3 rounded-lg border border-red-800 text-red-300';
+        errorCard.textContent = `Notice: ${note}`;
+        box.appendChild(errorCard);
+        box.scrollTop = box.scrollHeight;
       }
     }
 

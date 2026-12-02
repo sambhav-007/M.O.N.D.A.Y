@@ -221,25 +221,21 @@ class Router:
             # nothing here looks hung.
             if emit is not None:
                 emit("consulting_model", {"model": getattr(self.llm, "model", "")})
-            choice = self.llm.choose(
-                command,
-                # Fragments of a written answer, as they are produced. With a
-                # large tool schema most commands produce none — the model
-                # selects a tool instead, which is one chunk, not a stream.
+            choose_args = dict(
                 on_token=(lambda f: emit("token", {"text": f})) if emit else None,
-                # Only stage 3 gets conversation context. Stages 1 and 2 are
-                # stateless on purpose: a pattern that matched yesterday must
-                # match today, and a classifier whose answer depended on the
-                # previous command would make the published routing figure
-                # unreproducible.
                 history=history,
-                # Stored facts, for the same reason and with the same limit:
-                # stage 3 alone. A pattern whose meaning depended on what the
-                # user once asked to be remembered would match differently on
-                # two machines.
                 memories=memories,
                 direct_answer=bool(_DIRECT_ANSWER_RE.match(command.strip())),
             )
+            try:
+                choice = self.llm.choose(command, **choose_args)
+            except TypeError as exc:
+                # Keep compatibility with injected model adapters written before
+                # direct-answer mode existed. Do not hide other TypeErrors.
+                if "direct_answer" not in str(exc):
+                    raise
+                choose_args.pop("direct_answer", None)
+                choice = self.llm.choose(command, **choose_args)
             if choice is not None and choice.skill:
                 skill = self.registry.get(choice.skill)
                 if skill is not None:

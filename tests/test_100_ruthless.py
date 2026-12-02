@@ -477,7 +477,7 @@ class TestRuthlessAdversarialSuite:
         audio = AudioSummarizerAgent()
         res = audio.stop_meeting_recording_and_summarize()
         assert res.get("success") is False
-        assert res.get("error") == "NOT_IMPLEMENTED"
+        assert res.get("error") == "NO_ACTIVE_RECORDING"
 
     def test_agent_audio_summarize_notes(self):
         """Verifies audio summarizer file notes processing."""

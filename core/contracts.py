@@ -50,6 +50,7 @@ a drop-in replacement for the one it replaces.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Any, Dict, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, model_validator
@@ -329,3 +330,23 @@ class AgentResult(BaseModel):
             out["evidence_summary"] = self.evidence.describe()
         out.update(self.data)
         return out
+
+
+def verify_result_evidence(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Re-check cheap local evidence before a success reaches the user."""
+    if not result.get("success"):
+        return result
+    evidence = result.get("evidence") or {}
+    kind = evidence.get("kind")
+    if kind == "file_written":
+        path = Path(str(evidence.get("path", "")))
+        if not path.is_file() or path.stat().st_size < int(evidence.get("bytes_written", 0)):
+            return {"success": False, "message": "The file result could not be verified.",
+                    "error": "POSTCONDITION_FAILED"}
+    if kind == "file_read" and not Path(str(evidence.get("path", ""))).is_file():
+        return {"success": False, "message": "The read result could not be verified.",
+                "error": "POSTCONDITION_FAILED"}
+    if kind == "process_exit" and int(evidence.get("returncode", 1)) != 0:
+        return {"success": False, "message": "The process result could not be verified.",
+                "error": "POSTCONDITION_FAILED"}
+    return result
