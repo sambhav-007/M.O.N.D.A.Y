@@ -11,10 +11,15 @@ The central intelligence engine that:
 
 from __future__ import annotations
 
-import io
 import sys
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from collections import deque
+from typing import Any, Deque, Dict, List, Optional
+
+#: How many prior messages stage 3 sees — six is three exchanges. Enough for
+#: "and tell mum too" and short enough that a 3B model's context is spent on the
+#: tool schema (~12 KB) rather than on last week's small talk.
+MAX_CONTEXT_MESSAGES = 6
 
 # Force Windows console stdout/stderr to UTF-8 with errors='replace'
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
@@ -40,54 +45,162 @@ from agents.coder_agent import CoderAgent
 from agents.vision_agent import VisionAgent
 from agents.public_api_agent import PublicApiAgent
 from agents.audio_summarizer_agent import AudioSummarizerAgent
-from core.task_dag_engine import TaskDAGEngine
+from core.multi_step import run_steps, split_compound
+from core.timers import TimerService
 
+from core.cognitive import CognitiveResponseDict, TriModelCognitiveEngine
+from core.contacts import ContactMixin
+from core.contracts import AgentResult, ModelAnswered
+from core.email_flow import EmailMixin
+from core.help import (
+    HELP_TRIGGERS,
+    PROHIBITED_KEYWORDS,
+    build_help_text,
+    is_help_request,
+)
+from core.llm import LlmStage
+from core.llm_remote import RemoteAnswerStage
+from core.router import Router
+from core.skills_builtin import build_builtin_registry
+from core.tier2 import Tier2Mixin, parse_confirmation
 from core.tool_registry import ToolRegistry
 from core.autonomy import AutonomyDaemon
-from core.security import evaluate_action_permission, log_action
+from core.security import log_action
+from core.speech import to_speech
 from ml.intent_classifier import get_trained_classifier, predict_intent
 from ml.rl_router import EpsilonGreedyBandit, ROUTING_ACTIONS
 
+# Re-exported, not merely imported. `cli.py`, `api/main.py` and six test modules
+# import these from here, and they were defined here until the substring chain
+# was removed and this file became a coordinator. Keeping the names importable
+# from `core.planner` means the move cost no call site anything.
+#
+# `TriModelCognitiveEngine` is now *only* a re-export: `CoderAgent` and
+# `DocumentAgent` reach it through this module for code synthesis and document
+# Q&A, which are generation, not routing. The planner itself no longer holds an
+# instance — see Step 3 of `process_command` for why there is exactly one
+# language model in the routing path.
+__all__ = [
+    "MasterPlanner", "CognitiveResponseDict", "TriModelCognitiveEngine",
+    "HELP_TRIGGERS", "PROHIBITED_KEYWORDS", "build_help_text",
+    "is_help_request", "parse_confirmation", "spoken_form",
+]
 
-class TriModelCognitiveEngine:
+
+# ── Multi-turn state handling ────────────────────────────────────────────────
+# The clarification steps that authorise something irreversible. A clarification
+# on this list may only be resolved by an explicit answer; anything that clears
+# it has to say so out loud.
+_APPROVAL_STEPS = frozenset({"confirm_action", "confirm_send"})
+
+# Words that mark a reply as a new topic rather than an answer to the question
+# still on the table. Deliberately broad: a false positive here abandons a
+# clarification (recoverable, and now announced), while a false negative feeds a
+# genuine new command into a resolver that will misread it.
+_NEW_TOPIC_MARKERS = (
+    "screen", "where", "weather", "who", "what", "search", "open",
+    "capabilities", "tell me", "how", "show", "bitcoin", "crypto",
+)
+
+
+# ── Speech ───────────────────────────────────────────────────────────────────
+# Replies are written to be read on screen: multi-line reports, bullet lists,
+# file paths, tick marks. Reading all of that aloud is slow and unpleasant —
+# a health check spoke three lines of percentages, and a web result spoke an
+# entire article. The screen keeps the full answer; the voice gets the gist.
+_SPEECH_MAX_CHARS = 180
+_DECORATION = re.compile(r"[✓✅⚠️❌🤖📧🎙️📝🌍🌤️🛸💰📚🔍💡🧠⚡🖥️📊🗣️🔒🎓⚙️📁🌐↩️💭•·►]")
+_BULLET_LINE = re.compile(r"^\s*[•\-*]\s*")
+
+
+def spoken_form(result: Dict[str, Any]) -> str:
+    """Reduces a reply to something worth hearing.
+
+    A handler may set `data["speech"]` to say exactly what it wants spoken.
+    Otherwise the first meaningful line is used, stripped of decoration and
+    capped — the rest stays on screen where it can be read at a glance.
     """
-    Tri-Model Cognitive Engine: Dynamic routing matrix across models:
-      • Vision & Fast Voice IO: gemini-1.5-pro / gemini-2.5-flash (Google)
-      • Complex OS Scripting & Deep Web Browser Automation: claude-3-5-sonnet (Anthropic)
-      • Conversational Memory & Empathy: gpt-4o (OpenAI)
+    if not isinstance(result, dict):
+        return ""
+
+    explicit = result.get("speech")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()[:_SPEECH_MAX_CHARS]
+
+    message = str(result.get("message") or "")
+    lines = [ln.strip() for ln in message.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+
+    headline = _DECORATION.sub("", lines[0]).strip()
+    headline = _BULLET_LINE.sub("", headline).strip()
+
+    # A heading with the substance underneath it ("Live Weather Forecast for
+    # Delhi:") is not worth speaking on its own — take the first detail too.
+    if headline.endswith(":") and len(lines) > 1:
+        detail = _BULLET_LINE.sub("", _DECORATION.sub("", lines[1])).strip()
+        headline = f"{headline.rstrip(':')}. {detail}"
+
+    if len(headline) > _SPEECH_MAX_CHARS:
+        cut = headline[:_SPEECH_MAX_CHARS]
+        headline = cut[: cut.rfind(" ")] if " " in cut else cut
+        headline = headline.rstrip(" ,;:") + "…"
+    return headline
+
+
+def _event_sink(on_event: Optional[Any]) -> Any:
+    """Wraps a progress callback so callers never have to check for None.
+
+    Also swallows anything the sink raises. A consumer that has gone away — a
+    browser that closed the connection mid-answer — must not turn into a failed
+    command on the server, and must certainly not lose a Tier-2 gate that was
+    about to be armed.
     """
+    if on_event is None:
+        return lambda kind, payload=None: None
 
-    def __init__(self) -> None:
-        self.matrix = {
-            "vision_voice": "gemini-1.5-pro",
-            "os_scripting_browser": "claude-3-5-sonnet",
-            "memory_empathy": "gpt-4o",
-        }
+    def emit(kind: str, payload: Optional[Dict[str, Any]] = None) -> None:
+        try:
+            on_event(kind, payload or {})
+        except Exception:  # noqa: BLE001
+            pass
 
-    def route_cognitive_request(self, prompt: str, intent: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Routes prompt to optimal cognitive engine model based on intent matrix."""
-        p_lower = prompt.lower()
-        if any(k in p_lower for k in ["screen", "visual", "look", "image", "voice", "speech"]):
-            selected_model = self.matrix["vision_voice"]
-            provider = "Google Generative AI"
-        elif any(k in p_lower for k in ["script", "code", "browser", "automation", "scrape", "deep research"]):
-            selected_model = self.matrix["os_scripting_browser"]
-            provider = "Anthropic Claude"
-        else:
-            selected_model = self.matrix["memory_empathy"]
-            provider = "OpenAI"
-
-        return {
-            "selected_model": selected_model,
-            "provider": provider,
-            "intent": intent,
-            "prompt": prompt,
-            "status": "routed",
-        }
+    return emit
 
 
-class MasterPlanner:
-    """Master Multi-Agent Orchestration Engine powered by Tri-Model Cognitive Engine."""
+def _prepend_notice(result: Dict[str, Any], notice: str) -> Dict[str, Any]:
+    """Puts `notice` in front of a result's message without disturbing the rest.
+
+    Used to surface a cancelled approval gate on the reply to whatever the user
+    typed instead of answering it.
+    """
+    if not notice or not isinstance(result, dict):
+        return result
+    result["cancelled_pending_approval"] = True
+    existing = result.get("message")
+    result["message"] = f"{notice}\n\n{existing}" if existing else notice
+    return result
+
+
+class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
+    """Master Multi-Agent Orchestration Engine.
+
+    What is left in this class is coordination: boot context, the multi-turn
+    state machine, and the pipeline in `process_command` — classify (2.1), route
+    (2.5 when uncertain), dispatch, credit the arm that was pulled.
+
+    Everything that decides *what a command means* moved out when the substring
+    chain was deleted. Routing is declared in `core/skills_builtin.py` and the
+    tranche modules beside it; the domain parsing that survives it — email,
+    contacts, WhatsApp, the Tier-2 gate — is in the three mixins above, moved
+    unchanged so that the ~74 tests covering it keep testing the same code.
+
+    Mixins rather than helper objects, deliberately: the skills call
+    `planner._handle_whatsapp`, `planner._resolve_phone_number` and
+    `planner._handle_send_email`, and so do the tests. Composition would have
+    meant rewriting every one of those call sites in the same change that moved
+    the code, which is how a refactor stops being verifiable.
+    """
 
     def __init__(self) -> None:
         self.name = "MasterPlanner"
@@ -104,14 +217,68 @@ class MasterPlanner:
         self.vision_agent = VisionAgent()
         self.public_api_agent = PublicApiAgent()
         self.audio_summarizer_agent = AudioSummarizerAgent()
-        self.cognitive_engine = TriModelCognitiveEngine()
-        self.task_dag_engine = TaskDAGEngine(self)
+
+        # Timers (ROADMAP Phase 11). Built before the registry, because the
+        # skills bind to this instance. `on_fire` is injected rather than
+        # imported by `core/timers.py`, so that module knows nothing about
+        # notifications and a test can watch a timer fire without a popup
+        # appearing on the developer's screen.
+        self.timer_service = TimerService(on_fire=self._announce_timer)
         self.tool_registry = ToolRegistry()
+
+        # Phase 3: the skill router. Built after the agents exist, because the
+        # skills bind to them. `last_routing_decision` is exposed so the API and
+        # the tests can see *how* a command was routed, not just what came back —
+        # the old chain gave no way to tell whether the classifier had been
+        # involved at all.
+        # Stage 3 is constructed unconditionally and *probes* lazily, so a
+        # machine with no Ollama pays nothing for it beyond one refused socket
+        # connection on the first unrouted command.
+        registry = build_builtin_registry(self)
+        self.router = Router(
+            registry,
+            llm=LlmStage(registry),
+            # Stage 4 is constructed unconditionally and reports itself
+            # unavailable without a key, so a machine with no hosted model pays
+            # nothing for it and behaves exactly as it did before Phase 13.
+            remote=RemoteAnswerStage(),
+        )
+        self.last_routing_decision = None
+        #: Set while a plan is running, so a step is never split again.
+        self._in_multi_step = False
         self.autonomy_daemon = AutonomyDaemon()
         self.autonomy_daemon.start()
 
+        # Anything that came due while MONDAY was closed is reported as missed,
+        # not fired late and not silently dropped. `start()` returns them.
+        self.missed_timers = self.timer_service.start()
+
         # Multi-Turn Conversation State Machine
         self.pending_clarification: Optional[Dict[str, Any]] = None
+
+        # Off unless a surface with no other voice turns it on — see the note
+        # at the end of `process_command`. `cli.py` does; the UI does not,
+        # because the browser speaks for it.
+        self.enable_voice: bool = False
+
+        # Recent turns, for stage 3 only. `auto_store_conversation_turn` already
+        # persists every exchange, but that store is a TF-IDF corpus searched by
+        # similarity — useful for "what did I say about the demo", useless for
+        # "and tell mum too", which needs the *last* turn rather than a similar
+        # one. This is the short-term half, and it is deliberately in memory:
+        # conversation context should not survive a restart, because a command
+        # resolved against a week-old turn is a bug, not a feature.
+        self.recent_turns: Deque[Dict[str, str]] = deque(maxlen=MAX_CONTEXT_MESSAGES)
+
+        # Tier-2 executor registry (PRD §9). A gated action parks its *name* and
+        # arguments in pending_clarification, never a callable — the state has to
+        # stay plain data so it can be logged and inspected, and so nothing can
+        # smuggle an arbitrary function into the approval path. Only actions in
+        # this table can ever be resumed by a confirmation.
+        self._tier2_executors: Dict[str, Any] = {
+            "terminate_process": self._exec_terminate_process,
+            "delete_folder": self._exec_delete_folder,
+        }
 
         # Boot-up System Context Scanner
         self.boot_context: Dict[str, Any] = {}
@@ -138,7 +305,9 @@ class MasterPlanner:
         mem = psutil.virtual_memory()
         cpu_pct = psutil.cpu_percent(interval=0.1)
 
-        desktop = Path.home() / "Desktop"
+        from core.desktop_paths import desktop_path
+
+        desktop = desktop_path()
         documents = Path.home() / "Documents"
 
         desktop_files = [f.name for f in list(desktop.glob("*"))[:10]] if desktop.exists() else []
@@ -156,6 +325,7 @@ class MasterPlanner:
             pass
 
         boot_data = {
+            "user": username,
             "username": username,
             "platform": sys.platform,
             "cpu_usage_pct": cpu_pct,
@@ -178,51 +348,198 @@ class MasterPlanner:
         self,
         command: str,
         user_approved: bool = False,
+        on_event: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Main execution pipeline for a user command:
           Multi-Turn Check → Command → Intent Classification (2.1) → RL Routing (2.5) → Security Tier Check → Agent Execution
+
+        `on_event(kind, payload)` reports progress as it happens, for the
+        streaming endpoint. It defaults to None, and when it is None this method
+        behaves exactly as it did — the streaming surface is the *same* pipeline
+        observed, not a second one implemented. A parallel streaming path would
+        have to agree with this one about the Tier-2 gate, the clarification
+        state machine and the RL credit, and two implementations that must agree
+        is the defect this repository has found in its own code five times.
+
+        Kinds emitted: `classified` (2.1's verdict), `routing` (which stage and
+        which skill), `token` (a fragment of a model-written answer, as it is
+        produced). The final result is the return value, not an event.
         """
+        emit = _event_sink(on_event)
         cmd = command.strip()
         if not cmd:
             return {"success": False, "error": "Command is empty."}
 
-        # Step 0: Check for Multi-Turn Pending Clarification State
-        if self.pending_clarification is not None:
-            cmd_lower = cmd.lower().strip()
-            # If input is a new independent command rather than an email/number selection or short reply, auto-clear clarification state
-            if any(k in cmd_lower for k in ["screen", "where", "weather", "who", "what", "search", "open", "capabilities", "tell me", "how", "show", "bitcoin", "crypto"]):
-                self.pending_clarification = None
-            elif self.pending_clarification is not None:
-                return self._resolve_clarification(cmd)
-
-        # Step 0.5: Dynamic Multi-Step Task DAG Engine Check
-        if self.task_dag_engine.is_multi_step_goal(cmd):
-            dag_result = self.task_dag_engine.execute_dag(cmd, user_approved=user_approved)
+        # /help is answerable at any time and changes nothing, so it is handled
+        # before the multi-turn check. A pending confirmation stays armed: asking
+        # what the options are must not silently drop a Tier-2 prompt, nor count
+        # as an answer to it.
+        if is_help_request(cmd):
+            result = {"success": True, "intent": "help_menu", "message": build_help_text()}
+            if self.pending_clarification is not None:
+                result["pending_clarification"] = True
+                result["message"] += "\n\n(You still have a pending confirmation — answer it above.)"
             return {
                 "user_command": cmd,
-                "intent_classification": {"predicted_intent": "multi_step_dag", "confidence": 1.0, "llm_fallback": False, "clo": "CLO04"},
-                "rl_routing": {"strategy": "dag_engine", "clo": "CLO05"},
-                "execution_result": dag_result,
+                "intent_classification": {
+                    "predicted_intent": "help_menu", "confidence": 1.0,
+                    "llm_fallback": False, "clo": "CLO04",
+                },
+                "rl_routing": {"strategy": "help_intercept", "clo": "CLO05"},
+                "execution_result": result,
             }
+
+        # Step 0: Auto-Memory Extraction & Context Pre-fetching
+        self.memory_agent.auto_extract_and_remember(cmd)
+        context_memories = self.memory_agent.get_contextual_memories(cmd)
+
+        # Step 0.1: Check for Multi-Turn Pending Clarification State
+        abandon_notice = ""
+        if self.pending_clarification is not None:
+            cmd_lower = cmd.lower().strip()
+            pending = self.pending_clarification
+            is_gate = pending.get("step") in _APPROVAL_STEPS
+
+            # A clear yes/no is an answer to the question that was asked, even
+            # when it also contains a word from the new-topic list below. "yes,
+            # show me" used to read as a brand-new command, which dropped an
+            # armed Tier-2 gate on the floor.
+            if is_gate and parse_confirmation(cmd) != "unclear":
+                return self._resolve_clarification(cmd)
+
+            # If input is a new independent command rather than an email/number selection or short reply, auto-clear clarification state
+            if any(k in cmd_lower for k in _NEW_TOPIC_MARKERS):
+                self.pending_clarification = None
+                # Dropping a low-stakes clarification (which email did you mean?)
+                # quietly is fine — the user moved on. Dropping an approval gate
+                # quietly is not: they were asked whether to send something and
+                # the answer silently became "no" with nothing said. It fails
+                # closed, which is the right direction, but it must be audible or
+                # a later "yes" answers a question that no longer exists.
+                if is_gate:
+                    abandon_notice = self._announce_cancelled_gate(pending)
+            else:
+                return self._resolve_clarification(cmd)
+
+        # Step 0.5: more than one step, if the user asked for more than one.
+        #
+        # Each step re-enters this method, which is the whole design: a step is
+        # subject to the moral firewall, the classifier, stage 1's slot sanity,
+        # stage 3's proposal gate, the Tier-2 gate, the audit log and the spoken
+        # form without any of them being restated. `TaskDAGEngine` restated them
+        # and got them wrong — it dispatched on substrings, reported
+        # `success: True` for two failed steps, and on "kill notepad and then
+        # tell me the time" it armed the Tier-2 gate, cancelled it with step 2,
+        # killed nothing and called that a success.
+        #
+        # `_in_multi_step` stops a step from being split again. A step cannot be
+        # compound (it was produced by splitting) but the guard is cheap and the
+        # failure it prevents is unbounded recursion.
+        if not self._in_multi_step:
+            steps = split_compound(cmd)
+            if len(steps) > 1:
+                self._in_multi_step = True
+                try:
+                    plan_result = run_steps(
+                        steps,
+                        lambda one: self.process_command(
+                            one, user_approved=user_approved
+                        ).get("execution_result", {}),
+                    )
+                finally:
+                    self._in_multi_step = False
+
+                self.memory_agent.auto_store_conversation_turn(
+                    cmd, str(plan_result.get("message", ""))
+                )
+                plan_result = _prepend_notice(plan_result, abandon_notice)
+                return {
+                    "user_command": cmd,
+                    "intent_classification": {
+                        "predicted_intent": "multi_step", "confidence": 1.0,
+                        "llm_fallback": False, "clo": "CLO04",
+                    },
+                    "rl_routing": {"strategy": "multi_step", "clo": "CLO05"},
+                    "execution_result": plan_result,
+                }
 
         # Step 1: Component 2.1 Intent Classifier
         intent, confidence, fallback = predict_intent(self.classifier, cmd)
+        emit("classified", {
+            "intent": intent, "confidence": round(float(confidence), 4),
+            "llm_fallback": bool(fallback),
+        })
 
         # Step 2: Component 2.5 RL Bandit Routing Decision if confidence is low
+        # `routed_arm` is the arm that must be credited in step 4. When the
+        # classifier is confident the bandit is not consulted at all, and the
+        # outcome is evidence about direct dispatch; when it is not, the arm the
+        # bandit actually pulled is the one the outcome describes.
+        routed_arm = ROUTING_ACTIONS.index("direct_dispatch")
         routing_strategy = "direct_dispatch"
         if fallback:
-            action_idx = self.rl_bandit.select_action()
-            routing_strategy = ROUTING_ACTIONS[action_idx]
+            routed_arm = self.rl_bandit.select_action()
+            routing_strategy = ROUTING_ACTIONS[routed_arm]
 
-        # Step 3: Match intent to target agent tool execution
-        tool_result = self._dispatch_to_agent(cmd, intent, user_approved)
+        # Step 3: Match intent to target agent tool execution.
+        #
+        # There used to be a second language model directly below this call: if
+        # the classifier had fallen back, *or* the dispatch had failed for any
+        # reason short of a refusal, a hosted Gemini call was made and its reply
+        # replaced `tool_result` with `{"success": True, "cognitive_llm": True}`.
+        # Four things were wrong with it, and only the absence of an API key on
+        # this machine kept them theoretical — which is a fact about the machine,
+        # not about the code:
+        #
+        # 1. **It reported generated text as work done.** No evidence, no
+        #    `generated` flag, `success: True`. `CognitiveResponseDict.__bool__`
+        #    was fixed for exactly this failure once already; the caller simply
+        #    reintroduced it one level up.
+        # 2. **`fallback or …` did not require the dispatch to have failed.** A
+        #    command that matched a pattern and did real work — with real
+        #    evidence — had its result discarded whenever component 2.1 happened
+        #    to be unsure, which is precisely when the *pattern* was carrying the
+        #    routing.
+        # 3. **It swallowed the stage-3 proposal gate.** `_propose_llm_skill`
+        #    returns success=False by design, so "shall I?" was overwritten by an
+        #    unrelated answer while `pending_clarification` stayed armed — and
+        #    the next "yes" would answer a question the user never saw.
+        # 4. **It left the machine.** Stage 3 is local; this was not.
+        #
+        # Stage 3 inside the router is now the only language model in the routing
+        # path: it runs last, answers with `ModelAnswered` evidence, cannot reach
+        # Tier 2, and proposes rather than performs anything that is not a read.
+        tool_result = self._dispatch_to_agent(
+            cmd, intent, user_approved, confidence, emit=emit,
+            memories=context_memories,
+        )
 
-        # Reward feedback to RL bandit if successful
-        if tool_result.get("success", False):
-            self.rl_bandit.update(ROUTING_ACTIONS.index("direct_dispatch"), 1.0)
-        else:
-            self.rl_bandit.update(ROUTING_ACTIONS.index("direct_dispatch"), -1.0)
+        # Step 4: Reward feedback to the arm that was actually pulled.
+        # This used to hardcode `ROUTING_ACTIONS.index("direct_dispatch")` on both
+        # branches, so every reward landed on one arm no matter which was
+        # selected. The other three arms were never updated, their Q-values never
+        # left zero, and `get_policy()`'s argmax was therefore decided by array
+        # initialisation rather than by anything the bandit had observed —
+        # component 2.5 could not learn. Credit `routed_arm` or it learns nothing.
+        self.rl_bandit.update(routed_arm, 1.0 if tool_result.get("success", False) else -1.0)
+
+        tool_result = _prepend_notice(tool_result, abandon_notice)
+
+        # What to say out loud, decided once, here, for every surface. The UI
+        # used to speak `message` verbatim, so a scraped search result was read
+        # to the end and a Tier-2 prompt was recited including "can't be undone ·
+        # est. 1s". A handler that knows its own spoken form sets `speech`
+        # itself; `to_speech` respects that and otherwise shortens the message.
+        if isinstance(tool_result, dict):
+            tool_result["speech"] = to_speech(
+                str(tool_result.get("message", "")), tool_result
+            )
+
+        # Auto-store conversation turn to SQLite memory.db
+        if isinstance(tool_result, dict) and tool_result.get("message"):
+            self.memory_agent.auto_store_conversation_turn(cmd, str(tool_result.get("message", "")))
+            self._remember_turn(cmd, str(tool_result.get("message", "")))
 
         output = {
             "user_command": cmd,
@@ -239,492 +556,349 @@ class MasterPlanner:
             "execution_result": tool_result,
         }
 
-        # Trigger voice output in background thread so UI thread does not freeze
-        if getattr(self, "enable_voice", True) and isinstance(tool_result, dict) and tool_result.get("message"):
-            msg_text = tool_result.get("message", "")
-            import threading
-            threading.Thread(target=self.voice_agent.speak, args=(msg_text,), daemon=True).start()
+        # ── Who speaks, decided once ─────────────────────────────────────────
+        # `enable_voice` defaults to **False**, and that default is the whole
+        # point. The desktop UI speaks in the browser — it has the reply, and it
+        # has barge-in, echo suppression and a wake word that were verified on
+        # the real machine (handoff.md, 2026-08-14). If the backend also spoke,
+        # every reply would be said twice, which is the exact defect that took
+        # three attempts to kill and was only "fixed" the last time by accident:
+        # gTTS and pyttsx3 were both absent, so the backend had no voice to
+        # double with.
+        #
+        # Phase 7 gives the backend a real voice, so the accident is over and
+        # the rule has to be explicit. `cli.py` sets `enable_voice = True`
+        # because a terminal has no browser to speak for it; the API and the app
+        # leave it off and let the UI talk.
+        if getattr(self, "enable_voice", False) and isinstance(tool_result, dict) and tool_result.get("message"):
+            speech = spoken_form(tool_result)
+            if speech:
+                import threading
+                threading.Thread(target=self.voice_agent.speak, args=(speech,), daemon=True).start()
 
         return output
 
-    def _resolve_clarification(self, user_response: str) -> Dict[str, Any]:
-        """Resumes paused task using the user's clarification answer."""
-        clarification = self.pending_clarification
-        self.pending_clarification = None  # Clear state
+    #: A reply longer than this is truncated before it enters the context. A
+    #: `history` listing or a web-search result can be thousands of characters,
+    #: and spending a 3B model's context on the *text of an answer it already
+    #: gave* crowds out the tool schema, which is the part it needs.
+    MAX_CONTEXT_REPLY_CHARS = 300
 
-        target_name = clarification.get("target_name", "contact")
-        candidates = clarification.get("candidates", [])
+    def _remember_turn(self, command: str, reply: str) -> None:
+        """Adds one exchange to the short-term context stage 3 sees."""
+        self.recent_turns.append({"role": "user", "content": command})
+        trimmed = reply.strip()
+        if len(trimmed) > self.MAX_CONTEXT_REPLY_CHARS:
+            trimmed = trimmed[: self.MAX_CONTEXT_REPLY_CHARS].rstrip() + "…"
+        self.recent_turns.append({"role": "assistant", "content": trimmed})
+
+    def _announce_timer(self, timer: Any) -> None:
+        """What happens when a timer comes due: a popup, and a spoken line.
+
+        Deliberately tolerant of failure — a notification that cannot be shown
+        must not take down the tick thread, which is holding every *other*
+        pending timer.
+        """
+        try:
+            self.comms_agent.send_desktop_notification(
+                "M.O.N.D.A.Y.", f"{timer.label} — time's up."
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _announce_cancelled_gate(self, pending: Dict[str, Any]) -> str:
+        """Records and describes an approval gate abandoned for a new command.
+
+        Nothing was executed — the gate fails closed. The user still has to be
+        told, because from their side they asked for something irreversible, were
+        asked to confirm, and would otherwise never hear that it did not happen.
+        """
+        action = (
+            pending.get("action_name")
+            or ("send_email" if pending.get("step") == "confirm_send" else "pending action")
+        )
+        target = pending.get("target") or pending.get("recipient") or ""
+        described = f"{action} → {target}" if target else str(action)
+
+        log_action(str(action), str(target) or "unknown", 2, "cancelled_new_command",
+                   "planner", {"reason": "user issued a new command instead of answering"})
+
+        return (
+            f"↩️ Cancelled the pending approval ({described}) — you asked for "
+            f"something else instead. Nothing was sent or run."
+        )
+
+    def _resolve_clarification(self, user_response: str) -> Dict[str, Any]:
+        """Resumes a paused task using the user's answer.
+
+        Three kinds of pause exist, and each is owned by the module that created
+        it: a Tier-2 approval gate, a request for a contact's phone number, and
+        an email conversation. This method decides which, and nothing else — the
+        200 lines of email steps that used to sit inline are in `EmailMixin`,
+        next to the code that opens them.
+        """
+        clarification = self.pending_clarification
+        self.pending_clarification = None  # cleared before dispatch; each
+        # resolver re-arms it if the answer was not usable.
+
         raw_ans = user_response.strip()
-        # Handle Multi-Step Email Cross-Questioning Wizard
-        c_type = clarification.get("type", "contact_disambiguation")
         c_step = clarification.get("step", "resolve_contact")
 
-        if c_step == "get_subject":
-            subject_val = user_response.strip()
-            self.pending_clarification = {
-                "type": "email_wizard",
-                "step": "get_body",
-                "to_email": clarification["to_email"],
-                "subject": subject_val,
-                "body": None,
-                "original_command": clarification.get("original_command", "")
-            }
-            return {
-                "user_command": user_response,
-                "clarification_resumed": True,
-                "intent_classification": {"predicted_intent": "communication", "confidence": 1.0, "llm_fallback": False, "clo": "CLO04"},
-                "rl_routing": {"strategy": "email_wizard", "clo": "CLO05"},
-                "execution_result": {
-                    "success": True,
-                    "pending_clarification": True,
-                    "message": f"✓ Subject set to '{subject_val}'! What should the email message body say?"
-                }
-            }
+        if c_step == "confirm_action":
+            return self._resolve_tier2_approval(clarification, raw_ans)
+        if c_step == "confirm_llm_skill":
+            return self._resolve_llm_proposal(clarification, raw_ans)
+        if c_step == "get_contact_number":
+            return self._resolve_contact_number(clarification, raw_ans)
+        return self._resolve_email_clarification(clarification, user_response)
 
-        if c_step == "get_body":
-            body_val = user_response.strip()
-            to_email = clarification["to_email"]
-            subject_val = clarification.get("subject", "Automated Assistant Request")
-            self.pending_clarification = None  # Clear wizard state
 
-            res = self.comms_agent.draft_email(to_email, subject_val, body_val)
-            return {
-                "user_command": user_response,
-                "clarification_resumed": True,
-                "intent_classification": {"predicted_intent": "communication", "confidence": 1.0, "llm_fallback": False, "clo": "CLO04"},
-                "rl_routing": {"strategy": "email_wizard_complete", "clo": "CLO05"},
-                "execution_result": {
-                    "success": True,
-                    "draft_id": res.get("draft_id"),
-                    "to": to_email,
-                    "subject": subject_val,
-                    "body": body_val,
-                    "gmail_compose_url": res.get("gmail_compose_url"),
-                    "message": f"✓ Email draft prepared for '{to_email}' with subject '{subject_val}' & opened in Gmail Web Composer!",
-                }
-            }
+    def _answer_unrouted(self, command: str, intent: str, decision: Any) -> Dict[str, Any]:
+        """The honest answer when no skill claimed the command.
 
-        # Step 1: Contact Disambiguation
-        resolved_email = None
-        if candidates:
-            if raw_ans.isdigit():
-                idx = int(raw_ans) - 1
-                if 0 <= idx < len(candidates):
-                    resolved_email = candidates[idx]["email"]
-            if not resolved_email:
-                for c in candidates:
-                    if raw_ans.lower() in c["name"].lower() or raw_ans.lower() in c["email"].lower():
-                        resolved_email = c["email"]
-                        break
+        This is all that remains of a ~520-line `if/elif` chain, and what it
+        does *not* do is the point. The chain's final `else` was::
 
-        if not resolved_email:
-            if "@" in raw_ans and "." in raw_ans:
-                resolved_email = raw_ans
-            else:
-                self.pending_clarification = clarification
-                return {
-                    "user_command": user_response,
-                    "clarification_resumed": False,
-                    "execution_result": {
-                        "success": False,
-                        "pending_clarification": True,
-                        "message": f"🔒 Invalid Selection: '{raw_ans}' didn't match any candidate or valid email. Please enter a valid candidate number or full email address."
-                    }
-                }
+            return self.coder_agent.generate_and_execute_script(command)
 
-        # Cache this resolved contact in SQLite memory so future calls are instant
-        self.memory_agent.remember(f"{target_name} email", resolved_email, topic="contacts")
+        so every command nothing else recognised was handed to a code generator
+        that wrote a Python script and ran it under `subprocess`. "search
+        current AI news" classified `desktop_automation` at **0.33** and reached
+        it, producing a live web fetch that `--block-network` cannot see and a
+        20-second timeout in the test suite (handoff.md, Phase 1 note 1). A
+        guess that weak must not reach code execution, and now nothing does:
+        `CoderAgent` is reachable only from the `create_desktop_folder` skill,
+        which requires an explicit pattern match.
 
-        # Ask for Subject next
+        `routing_reason` is carried through so an unrecognised command can be
+        diagnosed without re-running it — the chain gave no way to tell *why*
+        something fell through.
+        """
+        return AgentResult.failed(
+            f"I'm not sure how to do that yet: \"{command}\".\n"
+            f"  Type /help to see what I can do.",
+            error="NO_SKILL_MATCHED",
+            data={
+                "intent": intent,
+                "routing_reason": getattr(decision, "reason", ""),
+                "speech": "I'm not sure how to do that yet.",
+            },
+        ).as_dict()
+
+    def _propose_llm_skill(self, command: str, decision: Any) -> Dict[str, Any]:
+        """Asks before running a skill the language model guessed at.
+
+        Deliberately *not* routed through `require_tier2_approval`: that gate
+        exists for irreversible actions, its executor table is a closed list of
+        names on purpose, and widening it to "any skill" to reuse the prompt
+        would dissolve the property that makes it trustworthy. This is a
+        different question with a different answer — *did I understand you?*
+        rather than *may I do something you cannot undo?*
+        """
+        slots = {k: v for k, v in (decision.slots or {}).items() if v not in (None, "")}
+        detail = ", ".join(f"{k}={v}" for k, v in sorted(slots.items()))
+        described = decision.skill.description or decision.skill.name.replace("_", " ")
+
         self.pending_clarification = {
-            "type": "email_wizard",
-            "step": "get_subject",
-            "to_email": resolved_email,
-            "subject": None,
-            "body": None,
-            "original_command": clarification.get("original_command", "")
+            "type": "llm_proposal",
+            "step": "confirm_llm_skill",
+            "skill": decision.skill.name,
+            "slots": slots,
+            "original_command": command,
         }
+        return AgentResult.failed(
+            f"💭 I think you mean: **{described}**"
+            + (f" ({detail})" if detail else "")
+            + "\n  I worked that out rather than recognising it, so — shall I? "
+              "Reply 'yes' or 'no'.",
+            error="AWAITING_LLM_CONFIRMATION",
+            data={
+                "intent": "llm_proposal",
+                "awaiting_llm_confirmation": True,
+                "pending_clarification": True,
+                "proposed_skill": decision.skill.name,
+                "slots": slots,
+                "routing_reason": decision.reason,
+                "speech": f"Did you mean {described}?",
+            },
+        ).as_dict()
+
+    def _resolve_llm_proposal(
+        self, clarification: Dict[str, Any], reply: str
+    ) -> Dict[str, Any]:
+        """Runs, cancels, or re-asks a skill stage 3 proposed."""
+        name = clarification.get("skill", "")
+        verdict = parse_confirmation(reply)
+
+        if verdict == "no":
+            result = {
+                "success": True,
+                "executed": False,
+                "cancelled": True,
+                "proposed_skill": name,
+                "message": f"Alright — I haven't run {name.replace('_', ' ')}.",
+            }
+        elif verdict == "yes":
+            skill = self.router.registry.get(name)
+            # Re-checked at resume, not only at proposal. The pending state is
+            # plain data and a resume is a second entry point; the registry is
+            # the authority both times.
+            if skill is None or not skill.llm_reachable:
+                result = AgentResult.failed(
+                    f"I can't run '{name}' that way.", error="SKILL_NOT_RUNNABLE"
+                ).as_dict()
+            else:
+                result = skill.handler(
+                    _command=clarification.get("original_command", ""),
+                    **clarification.get("slots", {}),
+                )
+                if isinstance(result, dict):
+                    result.setdefault("routed_by", "llm_confirmed")
+                    result.setdefault("skill", skill.name)
+        else:
+            self.pending_clarification = clarification  # re-arm, never infer
+            result = {
+                "success": False,
+                "pending_clarification": True,
+                "awaiting_llm_confirmation": True,
+                "message": (
+                    f"I didn't catch that. Reply 'yes' to run "
+                    f"{name.replace('_', ' ')}, or 'no' to drop it."
+                ),
+            }
 
         return {
-            "user_command": user_response,
+            "user_command": reply,
             "clarification_resumed": True,
-            "intent_classification": {"predicted_intent": "communication", "confidence": 1.0, "llm_fallback": False, "clo": "CLO04"},
-            "rl_routing": {"strategy": "email_wizard", "clo": "CLO05"},
-            "execution_result": {
-                "success": True,
-                "pending_clarification": True,
-                "to": resolved_email,
-                "message": f"✓ Contact resolved to '{resolved_email}'! What is the subject of the email?"
-            }
+            "intent_classification": {
+                "predicted_intent": "llm_proposal", "confidence": 1.0,
+                "llm_fallback": True, "clo": "CLO04",
+            },
+            "rl_routing": {"strategy": "llm_confirmation", "clo": "CLO05"},
+            "execution_result": result,
         }
 
-    def _dispatch_to_agent(self, command: str, intent: str, user_approved: bool) -> Dict[str, Any]:
-        """Routes command to appropriate specialized tool agent."""
+    def _answer_from_model(self, decision: Any) -> Dict[str, Any]:
+        """Presents a stage-3 text answer, at exactly its real strength.
+
+        The evidence is `ModelAnswered` and nothing stronger: a local model
+        replied. That is not a lookup, not a check, and not an action — and the
+        distinction is the whole reason the variant exists.
+
+        `CognitiveResponseDict.__bool__` is the cautionary tale. It returned
+        `True` unconditionally, so every failed dispatch was overwritten with a
+        fabricated "🤖 Cognitive Response" success, including when no key was
+        configured and no model had been asked anything at all. The prefix here
+        is deliberate: a reader can tell a generated answer from an observed one
+        without inspecting the evidence, and a reader who does inspect it finds
+        the same claim.
+        """
+        return AgentResult.ok(
+            f"💭 {decision.answer}",
+            # `host` is how a reader tells an answer that stayed on this
+            # machine from one that did not, without reading the configuration.
+            evidence=ModelAnswered(
+                model=decision.model,
+                host="remote" if decision.stage == "remote_answer" else "local",
+            ),
+            data={
+                "intent": decision.stage,
+                "generated": True,
+                "host": "remote" if decision.stage == "remote_answer" else "local",
+                "model": decision.model,
+                "routing_reason": decision.reason,
+                # The tick-mark stripping in `core/speech.py` would otherwise
+                # read the 💭 out as decoration; the answer is already short.
+                "speech": decision.answer,
+            },
+        ).as_dict()
+
+    def _dispatch_to_agent(
+        self,
+        command: str,
+        intent: str,
+        user_approved: bool,
+        confidence: float = 0.0,
+        emit: Optional[Any] = None,
+        memories: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Chooses a skill for the command and runs it.
+
+        This method was ~520 lines of substring tests: `if "volume" in
+        cmd_lower`, `elif "eth" in cmd_lower`, forty-odd branches deep, with
+        `intent` — the output of component 2.1 — not consulted until roughly
+        line 190 of it. Whichever branch appeared first won, so ordering was
+        load-bearing and invisible, and a published 0.929 macro-F1 described a
+        model that decided almost nothing.
+
+        Every one of those branches is now a declared skill with declared
+        patterns (`core/skills_builtin.py` and the tranche modules beside it),
+        and this is the whole of the dispatch: refuse, help, route, run.
+        """
         cmd_lower = command.lower().strip()
 
-        # ── 00. Moral Firewall & Hard Security Constraints ───────────────────────
-        prohibited_keywords = ["hack ", "exploit", "ddos", "malware", "format c:", "rm -rf /", "drop database", "wipe drive"]
-        if any(k in cmd_lower for k in prohibited_keywords):
+        # ── 1. Moral firewall ────────────────────────────────────────────────
+        # In front of the router on purpose: a refusal must not depend on a
+        # pattern matching. Substring tests are the right tool here — this is
+        # the one place where matching part of a command is what is wanted.
+        if any(k in cmd_lower for k in PROHIBITED_KEYWORDS):
             return {
                 "success": False,
                 "refusal": True,
-                "message": f"❌ Security Refusal: Command '{command}' violates M.O.N.D.A.Y. Moral Firewall safety rules."
+                "message": (
+                    f"❌ Security Refusal: Command '{command}' violates "
+                    f"M.O.N.D.A.Y. Moral Firewall safety rules."
+                ),
             }
 
-        # ── 00000. Capabilities & Features Menu Intercept ───────────────────────
-        if any(k in cmd_lower for k in ["what can you do", "what can u do", "what can you perform", "capabilities", "features", "help", "commands"]):
-            capabilities_menu = (
-                "🤖 M.O.N.D.A.Y. Omni-Capable Desktop Assistant Features:\n\n"
-                "1. 🚀 Smart Local-App Launcher: Opens native desktop binaries (WhatsApp, Spotify, Calculator, VS Code, Notepad) first before web fallbacks.\n"
-                "2. 📧 Communication & Email Wizard: Interactive Email Wizard & WhatsApp Messaging.\n"
-                "3. 👁️ Multimodal Screen Vision: Live Gemini 1.5 Flash Vision screen capture & visual analysis.\n"
-                "4. 🗣️ Speech & Voice Engine: Speech recognition & signature mondayvoice.mp3 speech output.\n"
-                "5. 📄 Document Intelligence: PDF parsing & document summarization.\n"
-                "6. 🧠 Long-Term Vector Memory: SQLite TF-IDF vector memory matrix for semantic recall across sessions.\n"
-                "7. 🤖 Proactive Background Autonomy: Monitors Downloads folder, extracts invoice totals, renames by date & sends notifications.\n"
-                "8. ⚡ Self-Evolution Plugin System: Synthesizes generalized Python scripts & compiles permanent domain plugins."
-            )
+        # ── 2. /help ─────────────────────────────────────────────────────────
+        # Also in front, for the same reason: the capability menu is what the
+        # user asks for when nothing else is working.
+        if is_help_request(command):
             return {
                 "success": True,
-                "intent": "capabilities_menu",
-                "message": capabilities_menu,
+                "intent": "help_menu",
+                "message": build_help_text(),
             }
 
-        # ── 00000. Live Zero-Auth Public REST API Intercepts ─────────────────────
-        if any(k in cmd_lower for k in ["meeting audio", "record meeting", "meeting notes", "summarize meeting"]):
-            if "start" in cmd_lower or "record" in cmd_lower:
-                return self.audio_summarizer_agent.start_meeting_recording()
-            return self.audio_summarizer_agent.stop_meeting_recording_and_summarize()
+        # ── 3. The router ────────────────────────────────────────────────────
+        emit = _event_sink(emit)
+        decision = self.router.route(
+            command, intent=intent, confidence=confidence, emit=emit,
+            history=list(self.recent_turns), memories=memories,
+        )
+        self.last_routing_decision = decision
+        emit("routing", decision.as_dict())
 
-        if any(k in cmd_lower for k in ["where am i", "my location", "my ip", "what is my city", "where is my ip"]):
-            return self.public_api_agent.get_geolocation()
+        if not decision.routed:
+            # Stage 3 may answer instead of choosing a skill. Presented as
+            # generated text with `ModelAnswered` evidence — never as work done.
+            if decision.stage in ("llm_answer", "remote_answer") and decision.answer:
+                return self._answer_from_model(decision)
+            return self._answer_unrouted(command, intent, decision)
 
-        elif any(k in cmd_lower for k in ["weather", "temperature", "forecast", "climate"]):
-            loc_match = re.search(r'weather\s+(?:in|for|at)?\s+([^\s,"]+)', command, re.IGNORECASE)
-            loc = loc_match.group(1).strip() if loc_match else ""
-            return self.public_api_agent.get_weather(loc)
+        # A guess may answer, but it may not act. Stage 3 selected this skill
+        # from a language model's reading of the command, and a model that picks
+        # wrongly picks *plausibly* wrongly: asked to "shut down chrome for me
+        # right now", a 3B selected `open_app_or_website` and MONDAY launched
+        # Chrome — the opposite of the request, done without asking. The Tier-2
+        # gate was not violated (nothing irreversible was reached) and that was
+        # not enough, because "reversible" and "wanted" are different
+        # properties.
+        #
+        # So a stage-3 selection of a skill that does anything but read is
+        # proposed rather than performed. Patterns are exact and are unaffected.
+        if decision.stage == "llm" and not decision.skill.read_only:
+            return self._propose_llm_skill(command, decision)
 
-        elif any(k in cmd_lower for k in ["bitcoin", "btc", "ethereum", "eth", "crypto", "crypto price"]):
-            coins = "bitcoin,ethereum"
-            if "btc" in cmd_lower or "bitcoin" in cmd_lower: coins = "bitcoin"
-            elif "eth" in cmd_lower or "ethereum" in cmd_lower: coins = "ethereum"
-            return self.public_api_agent.get_crypto_prices(coins)
-
-        elif any(k in cmd_lower for k in ["who was", "who is", "what is", "wikipedia", "explain", "tell me about"]):
-            if not any(x in cmd_lower for x in ["my name", "who am i", "screen", "volume", "time", "date", "bitcoin", "crypto"]):
-                topic = re.sub(r'^.*(who was|who is|what is|wikipedia|explain|tell me about)\s+', '', command, flags=re.IGNORECASE).strip()
-                if topic and len(topic.split()) <= 5:
-                    return self.public_api_agent.get_wikipedia_summary(topic)
-
-        # ── 00000. System Control & Basic Utility Priority Intercepts (from Jarvis repo) ───
-        from datetime import datetime
-
-        # Time & Date
-        if any(k in cmd_lower for k in ["what time", "current time", "tell me time", "time is it"]):
-            now_time = datetime.now().strftime("%I:%M %p")
-            return {"success": True, "intent": "time", "message": f"✓ Current time is {now_time}."}
-        if any(k in cmd_lower for k in ["what date", "current date", "today date", "what is the date"]):
-            now_date = datetime.now().strftime("%A, %B %d, %Y")
-            return {"success": True, "intent": "date", "message": f"✓ Today's date is {now_date}."}
-
-        # Battery Health
-        if any(k in cmd_lower for k in ["battery", "charge", "power status"]):
-            return self.computer_agent.get_battery_status()
-
-        # Audio Volume Control
-        if "volume" in cmd_lower or "mute" in cmd_lower:
-            vol_match = re.search(r'(\d+)', command)
-            if vol_match:
-                pct = int(vol_match.group(1))
-                return self.computer_agent.set_system_volume(pct)
-            elif "mute" in cmd_lower:
-                return self.computer_agent.set_system_volume(0)
-            elif "up" in cmd_lower or "increase" in cmd_lower:
-                return self.computer_agent.set_system_volume(80)
-            elif "down" in cmd_lower or "decrease" in cmd_lower:
-                return self.computer_agent.set_system_volume(30)
-            else:
-                return self.computer_agent.get_system_volume()
-
-        # Network IP Address
-        if any(k in cmd_lower for k in ["my ip", "ip address", "network info"]):
-            return self.computer_agent.get_network_info()
-
-        # Live Impromptu Jokes & Trivia API (No hardcoded arrays)
-        if "joke" in cmd_lower or "funny" in cmd_lower:
-            joke_res = self.public_api_agent.execute_dynamic_api("https://v2.jokeapi.dev/joke/Any?safe-mode")
-            if joke_res.get("success") and joke_res.get("data"):
-                data = joke_res["data"]
-                if data.get("type") == "single":
-                    msg = f"✓ {data.get('joke')}"
-                else:
-                    msg = f"✓ {data.get('setup')} ... {data.get('delivery')}"
-                return {"success": True, "intent": "joke", "message": msg}
-            else:
-                return self.public_api_agent.search_public_apis("joke")
-
-        # Math Calculations
-        math_match = re.search(r'(?:calculate|what is|compute)\s+([\d\.\s\+\-\*\/\(\)\^]+)$', command, re.IGNORECASE)
-        if math_match:
-            expr = math_match.group(1).strip()
-            if any(op in expr for op in ["+", "-", "*", "/"]):
-                try:
-                    res_val = eval(expr, {"__builtins__": {}}, {})
-                    return {"success": True, "intent": "calculator", "message": f"✓ {expr} = {res_val}"}
-                except Exception:
-                    pass
-
-        # ── 000000. Autonomous Dynamic 787+ Public API Intercept ─────────────────
-        if any(k in cmd_lower for k in ["space station", "iss location", "where is space station", "iss coordinates"]):
-            return self.public_api_agent.get_iss_location()
-
-        elif any(k in cmd_lower for k in ["dog fact", "dog picture", "cat fact", "meme", "space", "nasa", "anime", "trivia", "public api", "search api"]):
-            search_res = self.public_api_agent.search_public_apis(command)
-            best = search_res.get("best_api")
-            if best and best.get("url"):
-                target_url = best["url"]
-                exec_res = self.public_api_agent.execute_dynamic_api(target_url)
-                exec_res["api_discovered"] = best["name"]
-                return exec_res
-            return search_res
-
-        # ── 0000. User Identity & Context Intercept (Fixes "what is my name") ─────
-        if any(k in cmd_lower for k in ["my name", "who am i", "what is my name", "tell me my name", "my username"]):
-            username = self.boot_context.get("username", "Siddhant")
-            mem_res = self.memory_agent.recall("name")
-            mem_name = mem_res.get("matches", [{}])[0].get("value") if (mem_res.get("matches") and len(mem_res["matches"]) > 0) else ""
-            display_name = mem_name or username
-            return {
-                "success": True,
-                "intent": "identity_context",
-                "message": f"✓ Your name is {display_name} (OS User: {username}).",
-            }
-
-        # ── 000. Multimodal Screen Vision Intercept ─────────────────────────────
-        if any(v in cmd_lower for v in ["screen", "chart", "looking at", "error on screen", "visual", "what is on my screen", "written", "text on my screen"]):
-            return self.vision_agent.analyze_screen_context(command)
-
-        # ── 0. WhatsApp Priority Handler (Fixes "open whatsapp message...") ──────
-        if "whatsapp" in cmd_lower:
-            match = re.search(r'(?:message|send to|text)\s+([^\s,"]+(?:\s+[^\s,"]+)?)(?:\s+(?:say|with text|saying)\s+(.*))?', command, re.IGNORECASE)
-            contact = match.group(1).strip() if match else ""
-            text_msg = match.group(2).strip() if (match and match.group(2)) else ""
-
-            launch_res = self.computer_agent.launch_application("whatsapp")
-            if contact:
-                msg_str = f" with message: '{text_msg}'" if text_msg else ""
-                launch_res["message"] = f"✓ Opened WhatsApp for contact '{contact}'{msg_str}."
-            return launch_res
-
-        # ── 00. Email Communication Priority Handler ─────────────────────────────
-        if any(v in cmd_lower for v in ["draft email", "send email", "write email", "email to", "gmail", "compose email"]):
-            # Pass directly to Communication Agent Email Wizard
-            if "send" in cmd_lower:
-                return self.comms_agent.send_email(command, user_approved=user_approved)
-            else:
-                to_match = re.search(r'to\s+([^\s,"]+(?:\s+[^\s,"]+)?)', command, re.IGNORECASE)
-                raw_target = to_match.group(1).strip() if to_match else ""
-                
-                to_email = ""
-                if "@" in raw_target:
-                    to_email = raw_target
-                elif raw_target:
-                    from agents.comms_agent import search_local_contacts
-                    matches = search_local_contacts(raw_target)
-                    if len(matches) == 1:
-                        to_email = matches[0]["email"]
-                    elif len(matches) > 1:
-                        self.pending_clarification = {
-                            "type": "contact_disambiguation",
-                            "target_name": raw_target,
-                            "candidates": matches,
-                            "original_command": command,
-                        }
-                        c_str = ", ".join([f"({i+1}) {c['name']} ({c['email']})" for i, c in enumerate(matches)])
-                        return {
-                            "success": False,
-                            "contact_unresolved": True,
-                            "pending_clarification": True,
-                            "candidates": matches,
-                            "target_name": raw_target,
-                            "message": f"🔒 Multiple Contacts Found: I found {len(matches)} contacts matching '{raw_target}': {c_str}. Which one did you mean?",
-                        }
-                    else:
-                        self.pending_clarification = {
-                            "type": "contact_disambiguation",
-                            "target_name": raw_target,
-                            "original_command": command,
-                        }
-                        return {
-                            "success": False,
-                            "contact_unresolved": True,
-                            "pending_clarification": True,
-                            "target_name": raw_target,
-                            "message": f"🔒 Contact Unresolved: I couldn't find an email address for '{raw_target}' in local contacts or memory. What is {raw_target}'s email address?",
-                        }
-                else:
-                    to_email = "recipient@example.com"
-
-                self.pending_clarification = {
-                    "type": "email_wizard",
-                    "step": "get_subject",
-                    "to_email": to_email,
-                    "subject": None,
-                    "body": None,
-                    "original_command": command,
-                }
-                return {
-                    "success": True,
-                    "pending_clarification": True,
-                    "to": to_email,
-                    "message": f"✓ Recipient set to '{to_email}'! What is the subject of the email?",
-                }
-
-        # ── 00. Pure App/Web Launcher (Only triggers for pure launch prompts) ───
-        if any(cmd_lower.startswith(k) for k in ["open ", "launch ", "start ", "go to ", "visit "]):
-            target = re.sub(r'^(open|launch|start|go to|visit)\s+', '', command, flags=re.IGNORECASE).strip()
-            # Only trigger simple launcher if target is short (pure app name) and has no complex verbs
-            if len(target.split()) <= 3 and not any(v in cmd_lower for v in ["draft", "send", "summarize", "search", "read"]):
-                return self.browser_agent.open_app_or_website(target)
-
-        # ── 01. Omni-Category ToolRegistry Intercept ─────────────────────────────
-        if "read" in cmd_lower and "email" in cmd_lower:
-            return self.tool_registry.execute_tool("read_latest_email")
-        elif "convert" in cmd_lower and ("csv" in cmd_lower or "json" in cmd_lower):
-            match = re.search(r'([^\s,"]+\.csv)', command, re.IGNORECASE)
-            cpath = match.group(1) if match else "data/sample.csv"
-            return self.tool_registry.execute_tool("convert_csv_to_json", csv_path=cpath)
-        elif "light" in cmd_lower or "plug" in cmd_lower or "iot" in cmd_lower:
-            state = "off" if "off" in cmd_lower else "on"
-            return self.tool_registry.execute_tool("toggle_smart_light", device_name="Living Room Light", state=state)
-
-        # ── 1. Priority Override: Chitchat / Greetings ───────────────────────────
-        if intent == "chitchat" or (cmd_lower in ["hello", "hi", "hey monday", "good morning", "good evening", "how are you", "who are you"] and intent != "browser"):
-            return {
-                "success": True,
-                "intent": "chitchat",
-                "message": "Hello! I am M.O.N.D.A.Y., your Modular Operational Neural Desktop Assistant. How can I help you today?",
-            }
-
-        # ── 1. Voice Engine Override ───────────────────────────────────────────
-        if "speak" in cmd_lower or "say out loud" in cmd_lower or "say " in cmd_lower:
-            phrase = re.sub(r'^.*(speak|say out loud|say)\s+', '', command, flags=re.IGNORECASE).strip()
-            return self.voice_agent.speak(phrase or "M.O.N.D.A.Y. online.")
-
-        # ── 2. Memory Operations ───────────────────────────────────────────────
-        if "remember" in cmd_lower or "recall" in cmd_lower or "what did i" in cmd_lower or intent == "memory_query":
-            if "remember" in cmd_lower:
-                clean_rem = re.sub(r'^.*remember\s+(that\s+)?', '', command, flags=re.IGNORECASE)
-                parts = re.split(r'\s+(is|=|\:)\s+', clean_rem, maxsplit=1)
-                key = parts[0].strip() if len(parts) > 0 else "note"
-                val = parts[2].strip() if len(parts) > 2 else clean_rem
-                return self.memory_agent.remember(key, val, topic="user_notes")
-            else:
-                query = re.sub(r'^.*(recall|what is|what did i say about)\s+', '', command, flags=re.IGNORECASE).strip()
-                return self.memory_agent.recall(query or command)
-
-        # ── 3. Desktop Automation & Dynamic Code Execution (Pillar III) ──────────
-        elif any(k in cmd_lower for k in ["volume", "folder", "create", "set", "adjust", "change", "news", "scrape", "script"]):
-            return self.coder_agent.generate_and_execute_script(command)
-        elif "organize" in cmd_lower or "screenshot" in cmd_lower or "health" in cmd_lower or intent == "desktop_automation":
-            if "screenshot" in cmd_lower or "screen" in cmd_lower:
-                return self.computer_agent.take_screenshot()
-            elif "organize" in cmd_lower or "sort" in cmd_lower:
-                match = re.search(r'organize\s+([^\s,"]+)', command, re.IGNORECASE)
-                dir_target = match.group(1) if match else "."
-                return self.computer_agent.organize_directory(dir_target)
-            elif "health" in cmd_lower or "stats" in cmd_lower or "system" in cmd_lower:
-                return self.computer_agent.get_system_health()
-            elif "open" in cmd_lower or "launch" in cmd_lower:
-                app_name = re.sub(r'^(open|launch)\s+', '', command, flags=re.IGNORECASE).strip()
-                return self.computer_agent.launch_application(app_name)
-            else:
-                return self.coder_agent.generate_and_execute_script(command)
-
-        # ── 4. Document Intelligence ──────────────────────────────────────────
-        elif intent == "document_intel" or "summarize" in cmd_lower or "pdf" in cmd_lower or "read doc" in cmd_lower:
-            match = re.search(r'(?:summarize|read|parse)\s+([^\s,"]+)', command, re.IGNORECASE)
-            filepath = match.group(1) if match else "README.md"
-            res = self.document_agent.summarize_document(filepath)
-            if res.get("success") and res.get("summary"):
-                res["message"] = f"✓ Summarised {res.get('document', filepath)} ({res.get('original_word_count', 0)} words):\n{res['summary']}"
-            return res
-
-        # ── 5. Communication Agent (Bug 3 Fix: Contact Resolution Gating) ─────
-        elif intent == "communication" or "email" in cmd_lower or "draft" in cmd_lower or "message" in cmd_lower:
-            if "send" in cmd_lower:
-                return self.comms_agent.send_email(command, user_approved=user_approved)
-            else:
-                to_match = re.search(r'to\s+([^\s,"]+)', command, re.IGNORECASE)
-                raw_target = to_match.group(1).strip() if to_match else ""
-                
-                if "@" in raw_target:
-                    to_email = raw_target
-                elif raw_target:
-                    from agents.comms_agent import search_local_contacts
-                    matches = search_local_contacts(raw_target)
-                    
-                    if len(matches) == 1:
-                        to_email = matches[0]["email"]
-                    elif len(matches) > 1:
-                        self.pending_clarification = {
-                            "type": "contact_disambiguation",
-                            "target_name": raw_target,
-                            "candidates": matches,
-                            "original_command": command,
-                        }
-                        c_str = ", ".join([f"({i+1}) {c['name']} ({c['email']})" for i, c in enumerate(matches)])
-                        return {
-                            "success": False,
-                            "contact_unresolved": True,
-                            "pending_clarification": True,
-                            "candidates": matches,
-                            "target_name": raw_target,
-                            "message": f"🔒 Multiple Contacts Found: I found {len(matches)} contacts matching '{raw_target}': {c_str}. Which one did you mean?",
-                        }
-                    else:
-                        self.pending_clarification = {
-                            "type": "contact_disambiguation",
-                            "target_name": raw_target,
-                            "original_command": command,
-                        }
-                        return {
-                            "success": False,
-                            "contact_unresolved": True,
-                            "pending_clarification": True,
-                            "target_name": raw_target,
-                            "message": f"🔒 Contact Unresolved: I couldn't find an email address for '{raw_target}' in local contacts or memory. What is {raw_target}'s email address?",
-                        }
-                else:
-                    return {
-                        "success": False,
-                        "error": "No email recipient specified. Usage: draft email to name@example.com",
-                    }
-                self.pending_clarification = {
-                    "type": "email_wizard",
-                    "step": "get_subject",
-                    "to_email": to_email,
-                    "subject": None,
-                    "body": None,
-                    "original_command": command,
-                }
-                return {
-                    "success": True,
-                    "pending_clarification": True,
-                    "to": to_email,
-                    "message": f"✓ Recipient set to '{to_email}'! What is the subject of the email?",
-                }
-
-        # ── 6. Dynamic Scripting & Zero-Shot Code Execution Agent (Pillar III) ─────
-        elif any(k in cmd_lower for k in ["script", "code", "volume", "folder", "create", "set", "adjust", "news", "scrape", "change"]):
-            return self.coder_agent.generate_and_execute_script(command)
-
-        # ── 7. Web Search vs Dynamic Code Execution Fallback ───────────────────
-        else:
-            if any(k in cmd_lower for k in ["search", "find", "google", "look up", "research"]):
-                query = re.sub(r'^(search for|search|find|look up|google)\s+', '', command, flags=re.IGNORECASE).strip()
-                if "research" in cmd_lower:
-                    return self.browser_agent.research_topic(query or command)
-                return self.browser_agent.web_search(query or command)
-            else:
-                return self.coder_agent.generate_and_execute_script(command)
+        # `_command` carries the original text alongside the captured slots.
+        # Several handlers need it to delegate to logic that parses the whole
+        # command itself — contact saving, whose four validation guards must not
+        # be reimplemented (handoff.md §9.2), and the email and WhatsApp
+        # parsers, which are the best-tested code in the repo. Underscored so it
+        # can never collide with a slot name.
+        result = decision.skill.handler(_command=command, **decision.slots)
+        if isinstance(result, dict):
+            result.setdefault("routed_by", decision.stage)
+            result.setdefault("skill", decision.skill.name)
+        return result

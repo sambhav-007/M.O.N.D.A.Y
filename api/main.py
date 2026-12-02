@@ -39,9 +39,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from pathlib import Path
 
+import json
+import queue
+import threading
+import time
+
 import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from core.planner import MasterPlanner
@@ -98,11 +104,23 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Classical ML component endpoints (2.2–2.5) — makes all 5 ML models demoable at /docs
+from api.ml_router import router as ml_component_router
+app.include_router(ml_component_router)
+
 
 # ── Request Schemas ────────────────────────────────────────────────────────────
 class ExecuteRequest(BaseModel):
     command: str = Field(..., example="organize my Downloads folder", description="Natural language command")
-    user_approved: bool = Field(default=False, description="Set True to approve Tier-2 gated actions")
+    user_approved: bool = Field(
+        default=False,
+        description=(
+            "Deprecated for Tier-2 actions and ignored by them. Per PRD §9 an "
+            "irreversible action is approved only by replying to its "
+            "confirmation prompt in a following request (e.g. send the command, "
+            "then send 'yes'). This flag cannot grant that approval."
+        ),
+    )
 
 
 class OrganizeRequest(BaseModel):
@@ -131,6 +149,11 @@ class SpeakRequest(BaseModel):
     text: str = Field(..., example="Hello, M.O.N.D.A.Y. online and operational.", description="Text phrase to speak")
 
 
+class ClassifyRequest(BaseModel):
+    command: str = Field(..., example="summarize the quarterly report", description="Natural language command to classify")
+    confidence_threshold: float = Field(default=0.65, ge=0.0, le=1.0, description="Below this confidence the command is routed to the LLM planner")
+
+
 
 # ── Endpoints ──────────────────────────────────────────────────────────────────
 
@@ -140,6 +163,7 @@ async def root() -> Dict[str, Any]:
     return {
         "engine": "M.O.N.D.A.Y. Multi-Agent System",
         "status": "ONLINE",
+        "healthy": True,
         "version": "1.0.0",
         "interactive_app": "http://localhost:8000/app",
         "docs": "http://localhost:8000/docs",
@@ -147,11 +171,27 @@ async def root() -> Dict[str, Any]:
     }
 
 
+#: The front-end libraries `ui/index.html` used to pull from CDNs.
+#:
+#: This mount is not optional. `/app` returns the HTML with a `FileResponse`,
+#: which serves one file and nothing beside it — and **both** entry points go
+#: through it: `app.py` points the pywebview window at `http://127.0.0.1:8000/app`
+#: rather than opening the file from disk, and the browser-only path is the same
+#: URL. Without this, every `vendor/*.js` request 404s, `THREE` is undefined, and
+#: the inline script dies before defining `sendCommand` — which is the exact
+#: failure vendoring was meant to remove, reintroduced by the fix for it.
+_UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+if (_UI_DIR / "vendor").is_dir():
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/vendor", StaticFiles(directory=str(_UI_DIR / "vendor")), name="vendor")
+
+
 @app.get("/app", tags=["Interactive Desktop GUI"])
 async def serve_desktop_app():
     """Serves the living 3D AI Entity Desktop GUI App."""
     from fastapi.responses import FileResponse
-    ui_path = Path(__file__).resolve().parent.parent / "ui" / "index.html"
+    ui_path = _UI_DIR / "index.html"
     if ui_path.exists():
         return FileResponse(str(ui_path))
     raise HTTPException(404, "Desktop UI file not found.")
@@ -168,6 +208,129 @@ def execute_command(req: ExecuteRequest) -> Dict[str, Any]:
     """
     planner = get_planner()
     return planner.process_command(req.command, user_approved=req.user_approved)
+
+
+#: Sent when the pipeline has produced nothing for this long, so a proxy or a
+#: browser does not decide a slow answer is a dead connection. A cold model load
+#: is minutes, and silence for minutes is indistinguishable from a hang.
+_HEARTBEAT_SECONDS = 10.0
+
+#: How long to wait for the pipeline thread after the queue goes quiet. Bounded
+#: so a wedged handler cannot pin a request open indefinitely.
+_STREAM_TIMEOUT_SECONDS = 600.0
+
+
+def _sse(event: str, data: Dict[str, Any]) -> str:
+    """One Server-Sent Event frame."""
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+@app.post("/agent/stream", tags=["Master Planner"])
+def stream_command(req: ExecuteRequest) -> StreamingResponse:
+    """
+    **The same pipeline as `/agent/execute`, reported as it happens.**
+
+    `/agent/execute` answers once, at the end. That is fine for a `psutil`
+    reading and wrong for anything slow: loading a 2 GB model takes a minute or
+    more on this machine, during which a client that is waiting on a single
+    response has nothing to show and no way to tell a slow answer from a hung
+    one. The UI's own 15-second abort made that concrete — it cancelled every
+    cold-start command before it could finish.
+
+    Emits, as they occur:
+
+    | event | when |
+    |---|---|
+    | `classified` | component 2.1 has named an intent |
+    | `consulting_model` | stage 3 is being asked — the only slow step |
+    | `token` | a fragment of a model-written answer |
+    | `heartbeat` | nothing has happened for a while; the connection is alive |
+    | `result` | the final payload, identical to `/agent/execute`'s |
+    | `error` | the pipeline raised; the message says what |
+
+    **The pipeline is not reimplemented here.** `process_command` takes an
+    optional sink and is otherwise untouched, so streaming observes the same
+    code that answers `/agent/execute` — including the Tier-2 gate, the
+    clarification state machine and the RL credit. A parallel streaming
+    implementation would have to agree with that one about all three, and two
+    implementations that must agree is the defect this repository has found in
+    its own code repeatedly.
+    """
+    planner = get_planner()
+    events: "queue.Queue[Any]" = queue.Queue()
+    _DONE = object()
+
+    def run() -> None:
+        try:
+            result = planner.process_command(
+                req.command,
+                user_approved=req.user_approved,
+                on_event=lambda kind, payload: events.put((kind, payload)),
+            )
+            events.put(("result", result))
+        except Exception as exc:  # noqa: BLE001
+            events.put(("error", {"error": type(exc).__name__, "message": str(exc)}))
+        finally:
+            events.put(_DONE)
+
+    worker = threading.Thread(target=run, daemon=True, name="monday-stream")
+    worker.start()
+
+    def frames():
+        deadline = time.time() + _STREAM_TIMEOUT_SECONDS
+        while True:
+            if time.time() > deadline:
+                yield _sse("error", {"error": "STREAM_TIMEOUT",
+                                     "message": "The command did not finish in time."})
+                return
+            try:
+                item = events.get(timeout=_HEARTBEAT_SECONDS)
+            except queue.Empty:
+                # Still working. Saying so is the difference between "slow" and
+                # "dead" for anything between the client and this process.
+                yield _sse("heartbeat", {})
+                continue
+            if item is _DONE:
+                return
+            kind, payload = item
+            yield _sse(kind, payload if isinstance(payload, dict) else {"value": payload})
+
+    return StreamingResponse(
+        frames(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            # Proxies that buffer would defeat the entire point.
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/intent/classify", tags=["2.1 Intent Classifier (CLO04)"])
+def classify_intent(req: ClassifyRequest) -> Dict[str, Any]:
+    """
+    **Component 2.1 — Intent Classification (CLO04)**
+
+    Classifies a command into one of 7 intents using the TF-IDF → Logistic
+    Regression pipeline trained on the `datagen/` corpus. Commands below the
+    confidence threshold (or classified `unclear`) are flagged for the LLM
+    planner rather than dispatched directly.
+    """
+    if _PLANNER is None:
+        raise HTTPException(503, "Planner offline.")
+
+    intent, confidence, fallback = predict_intent(
+        _PLANNER.classifier, req.command, confidence_threshold=req.confidence_threshold
+    )
+    return {
+        "command": req.command,
+        "predicted_intent": intent,
+        "confidence": round(float(confidence), 4),
+        "llm_fallback": fallback,
+        "confidence_threshold": req.confidence_threshold,
+        "clo": "CLO04",
+        "component": "2.1 Intent Classifier",
+    }
 
 
 @app.post("/agent/computer/organize", tags=["Computer Agent"])
@@ -261,11 +424,11 @@ async def voice_speak(req: SpeakRequest) -> Dict[str, Any]:
 
 
 @app.get("/agent/voice/listen", tags=["Voice Agent"])
-async def voice_listen(timeout: int = 5) -> Dict[str, Any]:
+async def voice_listen(timeout: int = 5, engine: str = "auto") -> Dict[str, Any]:
     """Listens for voice audio input."""
     if _PLANNER is None:
         raise HTTPException(503, "Planner offline.")
-    return _PLANNER.voice_agent.listen(timeout_seconds=timeout)
+    return _PLANNER.voice_agent.listen(timeout_seconds=timeout, engine=engine)
 
 
 
@@ -290,12 +453,17 @@ async def action_history(limit: int = 30) -> List[Dict[str, Any]]:
 
 # ── Classic ML Endpoints ───────────────────────────────────────────────────────
 
-@app.post("/intent/classify", tags=["Component 2.1 — CLO04"])
-async def classify_intent_endpoint(command: str) -> Dict[str, Any]:
-    if _PLANNER is None:
-        raise HTTPException(503, "Planner offline.")
-    intent, conf, fallback = predict_intent(_PLANNER.classifier, command)
-    return {"command": command, "intent": intent, "confidence": round(conf, 4), "llm_fallback": fallback}
+@app.get("/xai/explain", tags=["Component 2.6 — XAI Explainer"])
+async def xai_explain_endpoint(command: str = "organize my downloads folder") -> Dict[str, Any]:
+    """Returns SHAP feature importance breakdown explaining intent & routing decisions."""
+    from ml.xai_explainer import explain_command_intent
+    planner = get_planner()
+    explanation = explain_command_intent(command)
+    return {
+        "command": command,
+        "key_influencing_features": explanation.get("top_words", []),
+        "explanation": explanation,
+    }
 
 
 # ── Entry Point ────────────────────────────────────────────────────────────────

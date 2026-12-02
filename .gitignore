@@ -9,6 +9,38 @@ data/memories.db
 data/memory.db
 data/*.db
 data/staging/
+# VisionAgent overwrites this on every screen capture, and the test suite
+# triggers one per run — pure churn in every diff, exactly like data/calendar.json
+# and action_history.json below. Committed once in 192ae32 and never usefully
+# updated since.
+data/scratch/
+
+# Machine-generated runtime artifacts. These are rewritten on every run and
+# caused repeated merge conflicts; the voice profile also embeds an absolute
+# path to the machine that trained it. Both regenerate automatically.
+data/action_history.jsonl
+data/action_history.json
+data/action_history.*.tmp
+data/action_history.corrupt-*.json
+models/monday_voice_profile.joblib
+
+# Written by voice/tts_bridge.py when torchaudio cannot read mondayvoice.mp3
+# directly: it transcodes the reference to 22 kHz WAV beside it. Generated, not
+# authored — the same reason action_history.json and the voice profile above are
+# ignored. The XTTS work it belongs to is parked anyway (handoff.md §5).
+ui/_monday_ref_22k.wav
+
+# Runtime calendar store. The agent appends an event on every scheduling call
+# (the test suite adds one per run), so a tracked copy is pure churn and would
+# conflict on every merge exactly as action_history.json did. Both call sites
+# in agents/comms_agent.py create it on demand when absent.
+data/calendar.json
+
+# Timer/alarm store — runtime state, written whenever a timer is set, and the
+# same class of churn as data/calendar.json above. A fresh clone should start
+# with no timers pending, not with whoever committed last. core/timers.py
+# creates it on demand.
+data/timers.json
 
 # Python runtime & byte-code
 __pycache__/
@@ -25,6 +57,13 @@ venv.bak/
 # Environment files
 .env
 .env.local
+.env.*
+!.env.example
+
+# Runtime logs. Nothing here is reproducible and agent logs can echo command
+# text (recipients, draft bodies), so they must never be committed.
+logs/
+*.log
 
 # IDE & OS files
 .vscode/
@@ -35,3 +74,23 @@ Thumbs.db
 # Private Local Documentation Suite
 docs/
 
+
+# Vosk speech model (~40 MB, downloaded separately — see ROADMAP Phase 7)
+models/vosk-model-*/
+
+# Claude Code workspace config (tooling, not project source)
+.claude/
+
+# Per-utterance routing decisions for all 10,631 MASSIVE rows (~1.1 MB). The
+# other report CSVs are committed and are ~12 KB; this one is ~100x that, and it
+# regenerates exactly from a corpus that IS committed. The summary it produces,
+# reports/massive_coverage.md, is the artefact worth keeping.
+reports/massive_coverage.csv
+
+# Local report-build intermediates. Final deliverables are saved outside the repo;
+# these generated variants are reproducible and are not project source evidence.
+reports/final_report/
+reports/original_layout_figures/
+reports/final_report_cover.png
+reports/figures/report_confusion_matrix_7class.png
+reports/figures/report_intent_benchmark.png

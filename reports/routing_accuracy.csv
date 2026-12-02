@@ -1,0 +1,124 @@
+command,expected_skill,routed_skill,stage,correct,slots
+what time is it,tell_time,tell_time,pattern,True,
+what's the time,tell_time,tell_time,pattern,True,
+current time,tell_time,tell_time,pattern,True,
+tell me the time,tell_time,tell_time,pattern,True,
+time,tell_time,tell_time,pattern,True,
+what is the date,tell_date,tell_date,pattern,True,
+what's the date today,tell_date,tell_date,pattern,True,
+today's date,tell_date,tell_date,pattern,True,
+what day is it,tell_date,tell_date,pattern,True,
+battery,battery_status,battery_status,pattern,True,
+battery status,battery_status,battery_status,pattern,True,
+battery level,battery_status,battery_status,pattern,True,
+what is my battery percentage,battery_status,battery_status,pattern,True,
+am i charging,battery_status,battery_status,pattern,True,
+power status,battery_status,battery_status,pattern,True,
+set volume to 40,set_volume,set_volume,pattern,True,{'level': 40}
+change the volume to 70,set_volume,set_volume,pattern,True,{'level': 70}
+set volume to 25 percent,set_volume,set_volume,pattern,True,{'level': 25}
+volume 65,set_volume,set_volume,pattern,True,{'level': 65}
+mute,mute_volume,mute_volume,pattern,True,
+mute the sound,mute_volume,mute_volume,pattern,True,
+turn the volume up,volume_up,volume_up,pattern,True,
+increase the volume,volume_up,volume_up,pattern,True,
+louder,volume_up,volume_up,pattern,True,
+turn the volume down,volume_down,volume_down,pattern,True,
+lower the volume,volume_down,volume_down,pattern,True,
+quieter,volume_down,volume_down,pattern,True,
+what is the current volume,read_volume,read_volume,pattern,True,
+health,system_health,system_health,pattern,True,
+system health,system_health,system_health,pattern,True,
+computer stats,system_health,system_health,pattern,True,
+how is my pc doing,system_health,system_health,pattern,True,
+how much do you charge for consulting,answer_question,answer_question,pattern,True,{'topic': 'do you charge for consulting'}
+what did i say about the method,recall_memory,recall_memory,pattern,True,{'query': 'the method'}
+tell me something about whether it rains,answer_question,answer_question,pattern,True,{'topic': 'whether it rains'}
+what is the capital of france,answer_question,answer_question,pattern,True,{'topic': 'the capital of france'}
+send mail to a@b.com,send_email,send_email,pattern,True,{'rest': 'a@b.com'}
+open notepad,open_app_or_website,open_app_or_website,pattern,True,{'target': 'notepad'}
+determination is important,(fallback),(fallback),fallback,True,
+i need to book a flight,(fallback),(fallback),fallback,True,
+search for python tutorials,web_search,web_search,pattern,True,{'query': 'python tutorials'}
+this sentence is a statement,(fallback),(fallback),fallback,True,
+the meeting is on friday,(fallback),(fallback),fallback,True,
+screenshot,take_screenshot,take_screenshot,pattern,True,
+take a screenshot,take_screenshot,take_screenshot,pattern,True,
+kill notepad,terminate_process,terminate_process,pattern,True,{'process': 'notepad'}
+terminate chrome,terminate_process,terminate_process,pattern,True,{'process': 'chrome'}
+remember my exam is on friday,remember_fact,remember_fact,pattern,True,"{'key': 'my exam', 'value': 'on friday'}"
+remember that the wifi password is on the fridge,remember_fact,remember_fact,pattern,True,"{'key': 'the wifi password', 'value': 'on the fridge'}"
+recall my exam,recall_memory,recall_memory,pattern,True,{'query': 'my exam'}
+what did i say about the exam,recall_memory,recall_memory,pattern,True,{'query': 'the exam'}
+summarize README.md,summarize_document,summarize_document,pattern,True,{'path': 'README.md'}
+summarise the file notes.txt,summarize_document,summarize_document,pattern,True,{'path': 'notes.txt'}
+remember papa number is 9876543210,save_contact_number,save_contact_number,pattern,True,"{'name': 'papa', 'phone': '9876543210'}"
+mummy's number is 9876543210,save_contact_number,save_contact_number,pattern,True,"{'name': 'mummy', 'phone': '9876543210'}"
+what is papa's whatsapp number,lookup_contact_number,lookup_contact_number,pattern,True,{'name': 'papa'}
+what's mummy's number,lookup_contact_number,lookup_contact_number,pattern,True,{'name': 'mummy'}
+what is the number for papa,lookup_contact_number,lookup_contact_number,pattern,True,{'name': 'papa'}
+how many files are on my desktop,desktop_contents,desktop_contents,pattern,True,
+what is on my desktop,desktop_contents,desktop_contents,pattern,True,
+list my desktop,desktop_contents,desktop_contents,pattern,True,
+open gmail,open_app_or_website,open_app_or_website,pattern,True,{'target': 'gmail'}
+open file explorer,open_app_or_website,open_app_or_website,pattern,True,{'target': 'file explorer'}
+launch spotify,open_app_or_website,open_app_or_website,pattern,True,{'target': 'spotify'}
+go to github.com,open_app_or_website,open_app_or_website,pattern,True,{'target': 'github.com'}
+open youtube.com on my browser,open_app_or_website,open_app_or_website,pattern,True,{'target': 'youtube.com'}
+open youtube in chrome,open_app_or_website,open_app_or_website,pattern,True,{'target': 'youtube'}
+search web for YouTube,web_search,web_search,pattern,True,{'query': 'YouTube'}
+search the internet for rust tutorials,web_search,web_search,pattern,True,{'query': 'rust tutorials'}
+google weather in delhi,web_search,web_search,pattern,True,{'query': 'weather in delhi'}
+search current AI news,web_search,web_search,pattern,True,{'query': 'current AI news'}
+research quantum computing,research_topic,research_topic,pattern,True,{'topic': 'quantum computing'}
+open whatsapp and message papa saying hi,whatsapp_message,whatsapp_message,pattern,True,{'rest': 'message papa saying hi'}
+start meeting recording,start_meeting_recording,start_meeting_recording,pattern,True,
+bitcoin price,crypto_price,crypto_price,pattern,True,{'coin': 'bitcoin'}
+what is the price of ethereum,crypto_price,crypto_price,pattern,True,{'coin': 'ethereum'}
+eth price,crypto_price,crypto_price,pattern,True,{'coin': 'eth'}
+crypto prices,crypto_price,crypto_price,pattern,True,
+weather in delhi,weather,weather,pattern,True,{'location': 'delhi'}
+what is the weather,weather,weather,pattern,True,
+what's the weather in tokyo,weather,weather,pattern,True,{'location': 'tokyo'}
+iss location,iss_location,iss_location,pattern,True,
+where is the space station,iss_location,iss_location,pattern,True,
+tell me a joke,tell_joke,tell_joke,pattern,True,
+my ip,network_info,network_info,pattern,True,
+what is my local ip address,network_info,network_info,pattern,True,
+where am i,geolocation,geolocation,pattern,True,
+what is my city,geolocation,geolocation,pattern,True,
+calculate 2^3,calculate,calculate,pattern,True,{'expression': '2^3'}
+what is 12 * 8,calculate,calculate,pattern,True,{'expression': '12 * 8'}
+compute 100 / 4,calculate,calculate,pattern,True,{'expression': '100 / 4'}
+who is ada lovelace,answer_question,answer_question,pattern,True,{'topic': 'ada lovelace'}
+tell me about the eiffel tower,answer_question,answer_question,pattern,True,{'topic': 'the eiffel tower'}
+hello monday,chitchat,chitchat,pattern,True,
+how are you,chitchat,chitchat,pattern,True,
+who are you,chitchat,chitchat,pattern,True,
+what is on my screen,analyze_screen,analyze_screen,pattern,True,
+read my screen,analyze_screen,analyze_screen,pattern,True,
+turn on the living room light,toggle_smart_light,toggle_smart_light,pattern,True,{'device': 'living room'}
+turn off the lights,toggle_smart_light,toggle_smart_light,pattern,True,
+history,audit_history,audit_history,pattern,True,
+proactive,proactive_suggestions,proactive_suggestions,pattern,True,
+list processes,list_processes,list_processes,pattern,True,
+say hello world,speak_text,speak_text,pattern,True,{'phrase': 'hello world'}
+organize C:/Downloads,organize_folder,organize_folder,pattern,True,{'path': 'C:/Downloads'}
+read my latest email,read_latest_email,read_latest_email,pattern,True,
+convert data.csv to json,convert_csv_to_json,convert_csv_to_json,pattern,True,{'path': 'data.csv'}
+schedule standup at tomorrow 10am,schedule_event,schedule_event,pattern,True,"{'title': 'standup', 'when': 'tomorrow 10am'}"
+notify me the build finished,desktop_notification,desktop_notification,pattern,True,{'text': 'the build finished'}
+create a folder on my desktop,create_desktop_folder,create_desktop_folder,pattern,True,
+"send mail to a@b.com subject ""Hi"" body ""Hello""",send_email,send_email,pattern,True,"{'rest': 'a@b.com subject ""Hi"" body ""Hello""'}"
+draft email to john@example.com hello,compose_email,compose_email,pattern,True,{'rest': 'john@example.com hello'}
+draft a gmail to bob@example.com,compose_email,compose_email,pattern,True,{'rest': 'bob@example.com'}
+message +919876543210 saying hello,whatsapp_message,whatsapp_message,pattern,True,"{'phone': '+919876543210', 'rest': 'saying hello'}"
+whatsapp +919876543210,whatsapp_message,whatsapp_message,pattern,True,{'rest': '+919876543210'}
+send whatsapp to bhumi saying hi,whatsapp_message,whatsapp_message,pattern,True,{'rest': 'bhumi saying hi'}
+papa on WhatsApp hello,whatsapp_message,whatsapp_message,pattern,True,"{'who': 'papa', 'text': 'hello'}"
+message papa saying good morning,message_contact,message_contact,pattern,True,{'rest': 'papa saying good morning'}
+i need to book a flight,(fallback),(fallback),fallback,True,
+that was a delightful evening,(fallback),(fallback),fallback,True,
+draft a report on q3 revenue,(fallback),(fallback),fallback,True,
+what did i say about the budget,recall_memory,recall_memory,pattern,True,{'query': 'the budget'}
+what is 42,answer_question,answer_question,pattern,True,{'topic': '42'}

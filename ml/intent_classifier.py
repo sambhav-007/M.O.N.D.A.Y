@@ -8,10 +8,18 @@ Owner          : AI/ML Specialist
 Purpose
 -------
 Before invoking the (expensive, slower) LLM Planner, classify simple/common
-commands directly into one of 6 intent categories:
+commands directly into one of 7 intent categories:
 
     document_intel | communication | browser | desktop_automation
-    memory_query   | unclear → LLM_fallback
+    memory_query   | chitchat      | unclear → LLM_fallback
+
+Dataset
+-------
+Labelled commands come from `datagen/` (data/synthetic/commands.csv), which
+shares filler vocabulary across intents and injects ~6% label noise so the
+classes overlap the way real user commands do. Without that overlap the task
+is trivially separable and every linear model scores ~100%, which makes the
+model comparison below meaningless.
 
 Pipeline
 --------
@@ -38,7 +46,7 @@ import sys
 import time
 import warnings
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -90,9 +98,15 @@ INTENT_CLASSES = [
     "unclear",
 ]
 
+# `datagen/` names the low-confidence bucket `llm_fallback`; the rest of the
+# system (planner routing, predict_intent) calls it `unclear`. Normalise on load.
+DATAGEN_LABEL_ALIASES = {"llm_fallback": "unclear"}
+
 # ── Synthetic Command Dataset ──────────────────────────────────────────────────
-# Each list contains representative commands for the given intent.
-# The generator will paraphrase and augment these to reach 3000+ samples.
+# Fallback seeds ONLY. The real dataset comes from `datagen/` — see
+# build_synthetic_dataset(). These seeds use disjoint per-intent vocabulary,
+# which makes the classes trivially separable (linear models score ~100%), so
+# they are not a defensible basis for the CLO04 model comparison.
 
 COMMAND_SEEDS: Dict[str, List[str]] = {
     "document_intel": [
@@ -216,20 +230,93 @@ COMMAND_SEEDS: Dict[str, List[str]] = {
 }
 
 
-def build_synthetic_dataset(samples_per_class: int = 500) -> pd.DataFrame:
+#: Rows kept per intent. This was **500**, which quietly threw away 72% of the
+#: corpus: `commands.csv` held 9,996 rows and the model was fitted on 2,800 of
+#: them. Growing the dataset does nothing at all until this number moves, so it
+#: is named here rather than left as a default buried in three call sites.
+#:
+#: 2,500 is the per-class target `datagen.generate` builds to, so the cap now
+#: admits the whole corpus and stops being the binding constraint.
+SAMPLES_PER_CLASS = 2500
+
+#: The pipeline `get_trained_classifier()` fits for the running app. Named here
+#: so `intent_classifier_report.md` can state it alongside the comparison
+#: winner: SVM edges Logistic Regression on macro-F1 and costs ~47× the fit
+#: time, and the model is refitted on any clone without the cached artefact.
+PRODUCTION_MODEL = "Logistic Regression"
+
+
+def build_synthetic_dataset(samples_per_class: int = SAMPLES_PER_CLASS) -> pd.DataFrame:
     """
-    Generates or loads synthetic labelled dataset of commands.
-    Checks data/synthetic/commands.csv first before generating dynamically.
+    Loads the labelled command dataset, preferring the `datagen/` corpus.
+
+    Resolution order:
+      1. data/synthetic/commands.csv  (written by `python -m datagen.generate`)
+      2. datagen.commands.build_corpus() in-process
+      3. the COMMAND_SEEDS fallback above (last resort — see its caveat)
+
+    The datagen corpus deliberately shares filler vocabulary across intents and
+    carries ~6% label noise, so the classes overlap the way real user commands
+    do. That is what makes the 5-model comparison informative; the seed
+    fallback is separable enough that every linear model scores ~100%.
+
+    Returns a DataFrame with columns ``command`` and ``intent``, capped at
+    ``samples_per_class`` rows per intent.
     """
+    df = _load_datagen_commands()
+    if df is not None:
+        return _balance(df, samples_per_class)
+
+    warnings.warn(
+        "datagen corpus unavailable — falling back to COMMAND_SEEDS, which is "
+        "trivially separable and NOT valid for the CLO04 model comparison. "
+        "Run `python -m datagen.generate` to restore the real dataset."
+    )
+    return _build_seed_dataset(samples_per_class)
+
+
+def _load_datagen_commands() -> pd.DataFrame | None:
+    """Reads the datagen corpus from CSV, or generates it in-process."""
     csv_path = PROJECT_ROOT / "data" / "synthetic" / "commands.csv"
+    df = None
+
     if csv_path.exists():
         try:
             df = pd.read_csv(csv_path)
-            if "command" in df.columns and "intent" in df.columns:
-                return df
         except Exception:
-            pass
+            df = None
 
+    if df is None:
+        try:
+            from datagen.commands import build_corpus
+            df = build_corpus()
+        except Exception:
+            return None
+
+    # datagen writes `text`; earlier revisions of this module wrote `command`.
+    if "text" in df.columns:
+        df = df.rename(columns={"text": "command"})
+    if "command" not in df.columns or "intent" not in df.columns:
+        return None
+
+    df = df.copy()
+    df["intent"] = df["intent"].replace(DATAGEN_LABEL_ALIASES)
+    unknown = set(df["intent"]) - set(INTENT_CLASSES)
+    if unknown:
+        warnings.warn(f"Dropping rows with unmapped intents: {sorted(unknown)}")
+        df = df[df["intent"].isin(INTENT_CLASSES)]
+
+    return df.dropna(subset=["command", "intent"]).reset_index(drop=True)
+
+
+def _balance(df: pd.DataFrame, samples_per_class: int) -> pd.DataFrame:
+    """Caps each intent at `samples_per_class` rows and reshuffles."""
+    capped = df[df.groupby("intent").cumcount() < samples_per_class]
+    return capped.sample(frac=1, random_state=42).reset_index(drop=True)
+
+
+def _build_seed_dataset(samples_per_class: int = 500) -> pd.DataFrame:
+    """Last-resort generator built from COMMAND_SEEDS. Trivially separable."""
     rng = np.random.default_rng(42)
 
     prefixes = [
@@ -273,17 +360,31 @@ def build_synthetic_dataset(samples_per_class: int = 500) -> pd.DataFrame:
     return df
 
 
+#: The vectoriser configuration every model in the comparison shares, and the one
+#: production loads. Named rather than inlined so the stopword counterfactual
+#: (`reports/stopword_counterfactual.py`) can import it instead of restating it —
+#: a study that quietly stops describing the shipped model is worse than no study.
+#:
+#: **There is deliberately no `stop_words` here.** The XAI layer found that the
+#: top attributions for the `browser` class are `on`, `my`, `me`, `for`, `to`, so
+#: the model is leaning on function words. Adding `stop_words="english"` would
+#: move the published macro-F1, the confusion matrix and the five-model
+#: comparison, so the finding is reported as a counterfactual and the shipped
+#: model is left alone — see `reports/2_1_stopword_counterfactual.md`.
+PRODUCTION_TFIDF: Dict[str, Any] = dict(
+    ngram_range=(1, 2),
+    max_features=8000,
+    sublinear_tf=True,
+    strip_accents="unicode",
+)
+
+
 def build_pipelines() -> Dict[str, Pipeline]:
     """
     Returns a dict of named scikit-learn pipelines (TF-IDF → classifier),
     one for each algorithm being compared.
     """
-    tfidf = dict(
-        ngram_range=(1, 2),
-        max_features=8000,
-        sublinear_tf=True,
-        strip_accents="unicode",
-    )
+    tfidf = dict(PRODUCTION_TFIDF)
     return {
         "Logistic Regression": Pipeline([
             ("tfidf", TfidfVectorizer(**tfidf)),
@@ -425,10 +526,16 @@ def run() -> Pipeline:
     console.print("\n[dim]CLO04 · Classification · Lab 14–20[/]\n")
 
     # ── Dataset ────────────────────────────────────────────────────────────────
-    console.print("[cyan]► Generating synthetic command dataset...[/]")
-    df = build_synthetic_dataset(samples_per_class=500)
+    console.print("[cyan]► Loading the labelled command corpus...[/]")
+    df = build_synthetic_dataset()
     console.print(f"  Total samples  : [bold]{len(df)}[/]")
     console.print(f"  Classes        : [bold]{df['intent'].nunique()}[/]")
+    if "source" in df.columns:
+        prov = df["source"].value_counts().to_dict()
+        console.print(
+            f"  Provenance     : [bold]{prov.get('massive', 0)}[/] real (Amazon "
+            f"MASSIVE, en-US) + [bold]{prov.get('generated', 0)}[/] generated"
+        )
     console.print(f"  Class balance  :\n{df['intent'].value_counts().to_string()}\n")
 
     X = df["command"].tolist()
@@ -464,6 +571,16 @@ def run() -> Pipeline:
     # ── Detailed Classification Report ────────────────────────────────────────
     console.print(f"\n[bold cyan]Full Classification Report — {best_name}[/]")
     console.print(results[best_name]["report"])
+
+    # ── Persist the comparison ────────────────────────────────────────────────
+    # `reports/intent_classifier_comparison.csv` and `intent_classifier_report.md`
+    # were last written on 2026-07-23 by a generator that no longer exists, and
+    # nothing in the repo has rewritten them since — while `data/DATASET.md`
+    # cites the report as the five-model evidence. Anyone quoting it was quoting
+    # a number produced from a corpus that had since been replaced twice. They
+    # are written from this run now, so the published comparison and the live
+    # corpus cannot drift apart again.
+    _write_comparison_artefacts(results, best_name, df)
 
     # ── Live Inference Demo ────────────────────────────────────────────────────
     console.rule("[bold gold1]Live Inference Demo[/]")
@@ -503,27 +620,143 @@ def run() -> Pipeline:
     return best_pipeline
 
 
+def _write_comparison_artefacts(
+    results: Dict[str, Dict], best_name: str, df: pd.DataFrame
+) -> None:
+    """Writes the five-model comparison to `reports/`, keyed to this corpus."""
+    reports = PROJECT_ROOT / "reports"
+    reports.mkdir(parents=True, exist_ok=True)
+
+    rows = sorted(
+        (
+            {
+                "model": name.replace(" ", ""),
+                "accuracy": round(r["accuracy"], 4),
+                "precision_macro": round(r["macro_precision"], 4),
+                "recall_macro": round(r["macro_recall"], 4),
+                "f1_macro": round(r["macro_f1"], 4),
+                "fit_seconds": round(r["train_time_s"], 3),
+            }
+            for name, r in results.items()
+        ),
+        key=lambda r: r["f1_macro"],
+        reverse=True,
+    )
+    pd.DataFrame(rows).to_csv(reports / "intent_classifier_comparison.csv", index=False)
+
+    prov = df["source"].value_counts().to_dict() if "source" in df.columns else {}
+    provenance = (
+        f"{prov.get('massive', 0)} real (Amazon MASSIVE, en-US) + "
+        f"{prov.get('generated', 0)} generated"
+        if prov else f"{len(df)} rows"
+    )
+    header = "| " + " | ".join(rows[0]) + " |"
+    divider = "| " + " | ".join("---" for _ in rows[0]) + " |"
+    body = [
+        "| " + " | ".join(str(v) for v in r.values()) + " |" for r in rows
+    ]
+    best = results[best_name]
+    md = [
+        "# 2.1 Intent Classifier — Results (CLO04)",
+        "",
+        f"Winner: **{best_name}** by macro-F1.",
+        "",
+        f"Corpus: **{len(df)}** rows, {df['intent'].nunique()} classes — {provenance}.",
+        "",
+        "## Model comparison",
+        "",
+        header, divider, *body,
+        "",
+        "## Best model — macro metrics",
+        "",
+        f"- accuracy: {best['accuracy']:.4f}",
+        f"- precision (macro): {best['macro_precision']:.4f}",
+        f"- recall (macro): {best['macro_recall']:.4f}",
+        f"- f1 (macro): {best['macro_f1']:.4f}",
+        "",
+        "## What this number is, and is not",
+        "",
+        "This is a held-out slice of the corpus the model trained on. It measures",
+        "that the model learned the corpus — not that the corpus resembles what a",
+        "user types. For the second question see",
+        "[`real_command_evidence.md`](real_command_evidence.md), which evaluates",
+        "the app's own advertised commands and paraphrases of them.",
+        "",
+        "## Which model production actually loads",
+        "",
+        f"`get_trained_classifier()` fits **{PRODUCTION_MODEL}**, not necessarily the",
+        f"winner above. On this corpus {PRODUCTION_MODEL} fits in "
+        f"{results[PRODUCTION_MODEL]['train_time_s']:.2f}s against "
+        f"{best['train_time_s']:.2f}s for {best_name}, for "
+        f"{best['macro_f1'] - results[PRODUCTION_MODEL]['macro_f1']:+.4f} macro-F1 —"
+        " and the model is refitted whenever the cached artefact is missing, "
+        "including on a fresh clone. The comparison is the coursework "
+        "deliverable; the production choice is a latency trade-off, and stating "
+        "both is the point.",
+        "",
+        "_Generated by `py -3.12 -m ml.intent_classifier`._",
+    ]
+    (reports / "intent_classifier_report.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+
+
 # ── Public API ─────────────────────────────────────────────────────────────────
+def corpus_fingerprint(df: "pd.DataFrame") -> str:
+    """A content hash of the training data, for detecting a stale model.
+
+    Content rather than mtime on purpose: a `git checkout` rewrites mtimes
+    without changing a byte, and a corpus regenerated to identical content
+    should not force a retrain.
+    """
+    import hashlib
+
+    digest = hashlib.sha256()
+    digest.update(str(len(df)).encode())
+    for command, intent in zip(df["command"], df["intent"]):
+        digest.update(str(command).encode("utf-8", "replace"))
+        digest.update(b"\x00")
+        digest.update(str(intent).encode("utf-8", "replace"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
 def get_trained_classifier() -> Pipeline:
-    """Returns a trained intent-classifier pipeline (uses best model found)."""
+    """Returns a trained intent-classifier pipeline (uses best model found).
+
+    Retrains when the corpus has changed, not only when the artefact is absent.
+    The old version checked `model_path.exists()` and nothing else, so
+    regenerating the corpus left a model trained on the previous one loaded
+    silently — a new capability would appear in the patterns and be invisible to
+    the classifier, and the published accuracy would describe a corpus that no
+    longer existed. `reports/intent_classifier_comparison.csv` went stale that
+    way once already (see `tests/test_evidence_index.py`).
+    """
     model_dir = PROJECT_ROOT / "models"
     model_dir.mkdir(parents=True, exist_ok=True)
     model_path = model_dir / "intent_classifier.joblib"
+    stamp_path = model_dir / "intent_classifier.corpus.txt"
+
+    df = build_synthetic_dataset()
+    fingerprint = corpus_fingerprint(df)
 
     if model_path.exists():
         try:
-            return joblib.load(model_path)
-        except Exception:
-            pass
+            trained_on = stamp_path.read_text(encoding="utf-8").strip()
+        except Exception:  # noqa: BLE001 — no stamp means a pre-2026-08-18 model
+            trained_on = ""
+        if trained_on == fingerprint:
+            try:
+                return joblib.load(model_path)
+            except Exception:
+                pass
 
-    df = build_synthetic_dataset(samples_per_class=500)
     X, y = df["command"].tolist(), df["intent"].tolist()
     X_train, _, y_train, _ = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
-    pipeline = build_pipelines()["Logistic Regression"]
+    pipeline = build_pipelines()[PRODUCTION_MODEL]
     pipeline.fit(X_train, y_train)
 
     try:
         joblib.dump(pipeline, model_path)
+        stamp_path.write_text(fingerprint, encoding="utf-8")
     except Exception as e:
         warnings.warn(f"Could not save model artifact to {model_path}: {e}")
 
