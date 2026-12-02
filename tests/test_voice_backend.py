@@ -51,6 +51,10 @@ def test_synthesis_can_be_switched_off_entirely(monkeypatch):
     assert tts.available_engine() == ""
 
 
+def test_humanize_text_adds_pauses_without_status_symbols():
+    assert tts.humanize_text("✓ Ready: CPU 12%; RAM 40%") == "Ready. CPU 12%. RAM 40%"
+
+
 @pytest.mark.real_audio
 def test_a_file_that_was_not_written_is_not_reported_as_speech(monkeypatch, tmp_path):
     """`pyttsx3.save_to_file` reports nothing, so the file is the evidence.

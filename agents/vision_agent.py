@@ -15,6 +15,7 @@ import base64
 import ctypes
 import subprocess
 import urllib.request
+from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -105,6 +106,41 @@ class VisionAgent:
             except Exception:
                 pass
         return "M.O.N.D.A.Y. Console Active Window"
+
+    def get_active_window_metadata(self) -> Dict[str, Any]:
+        """Return safe, non-content metadata for the foreground window."""
+        metadata: Dict[str, Any] = {"title": self.get_active_window_title()}
+        if sys.platform != "win32":
+            return metadata
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            rect = wintypes.RECT()
+            if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                metadata["bounds"] = {
+                    "left": rect.left, "top": rect.top,
+                    "right": rect.right, "bottom": rect.bottom,
+                }
+        except Exception:
+            pass
+        return metadata
+
+    def extract_local_ocr(self, image_path: str) -> Dict[str, Any]:
+        """Read visible text locally when an OCR engine is installed."""
+        if not PIL_AVAILABLE:
+            return AgentResult.not_configured("Offline OCR", needs="the Pillow package").as_dict()
+        try:
+            import pytesseract  # type: ignore
+            text = pytesseract.image_to_string(Image.open(image_path)).strip()
+        except ImportError:
+            return AgentResult.not_configured("Offline OCR", needs="pytesseract and Tesseract OCR").as_dict()
+        except Exception as exc:
+            return AgentResult.failed(f"Offline OCR failed: {exc}", error="OCR_FAILED").as_dict()
+        return AgentResult.ok(
+            "Offline OCR completed.",
+            evidence=FileRead(path=image_path, bytes_read=Path(image_path).stat().st_size),
+            data={"text": text, "characters": len(text), "engine": "tesseract"},
+        ).as_dict()
 
     def capture_active_screen(self) -> Dict[str, Any]:
         """Captures screenshot of active screen and saves to scratch directory."""
@@ -210,7 +246,8 @@ class VisionAgent:
         base64_img = capture_res.get("base64", "")
         width = capture_res.get("width", 1920)
         height = capture_res.get("height", 1080)
-        win_title = self.get_active_window_title()
+        window_metadata = self.get_active_window_metadata()
+        win_title = str(window_metadata.get("title", ""))
 
         # Step 1: Query Real Multimodal Gemini Vision API Endpoint
         api_response = self._query_multimodal_api(user_query, base64_img)
@@ -230,7 +267,18 @@ class VisionAgent:
                 },
             ).as_dict()
 
-        # Step 2: no vision model — report what can actually be observed.
+        # Step 2: use local OCR when available before reporting limited context.
+        ocr = self.extract_local_ocr(str(screen_path))
+        if ocr.get("success") and ocr.get("data", {}).get("text"):
+            text = ocr["data"]["text"]
+            return AgentResult.ok(
+                f"✓ Local OCR read the active screen for '{user_query}'.\n  • Active window: \"{win_title}\"\n  • Text:\n{text}",
+                evidence=ocr.get("evidence"),
+                data={"query": user_query, "image_path": screen_path,
+                      "active_window": window_metadata, "ocr": ocr["data"]},
+            ).as_dict()
+
+        # Step 3: no vision model or local OCR — report what can actually be observed.
         #
         # This branch used to be headed "✓ Screen Vision Analysis" and end with
         # "Visual Inspection: Onscreen content identified under active title",
@@ -268,6 +316,7 @@ class VisionAgent:
                 "query": user_query,
                 "image_path": screen_path,
                 "active_window": win_title,
+                "active_window_metadata": window_metadata,
                 "vision_model_used": False,
             },
         ).as_dict()

@@ -47,6 +47,8 @@ import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
+from pydantic import ConfigDict, ValidationError, create_model
+
 from core.skills import Skill, SkillRegistry
 
 #: Preference order, resolved against what the server actually reports. A single
@@ -194,6 +196,7 @@ def build_tool_schema(registry: SkillRegistry) -> List[Dict[str, Any]]:
             "function": {
                 "name": skill.name,
                 "description": skill.description or skill.name.replace("_", " "),
+                "strict": True,
                 "parameters": {
                     "type": "object",
                     "properties": properties,
@@ -207,6 +210,20 @@ def build_tool_schema(registry: SkillRegistry) -> List[Dict[str, Any]]:
             },
         })
     return tools
+
+
+def validate_tool_arguments(skill: Skill, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """Reject arguments not declared by the registered skill."""
+    fields = {slot: (Any, None) for slot in skill.slots}
+    model = create_model(
+        f"{skill.name.title().replace('_', '')}Arguments",
+        __config__=ConfigDict(extra="forbid"),
+        **fields,
+    )
+    try:
+        return model.model_validate(arguments).model_dump(exclude_none=True)
+    except ValidationError as exc:
+        raise ValueError(f"Invalid arguments for {skill.name}: {exc}") from exc
 
 
 SYSTEM_PROMPT = (
@@ -483,6 +500,11 @@ class LlmStage:
                 dropped.append(key)
                 continue
             clean[key] = coerced
+
+        try:
+            clean = validate_tool_arguments(skill, clean)
+        except ValueError:
+            return None
 
         return LlmChoice(
             skill=skill.name, arguments=clean, model=self.model, dropped=dropped

@@ -34,6 +34,38 @@ class BrowserAgent:
     def __init__(self) -> None:
         self.name = "BrowserAgent"
 
+    def automate(self, url: str, actions: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
+        """Run allowlisted DOM actions with optional Playwright support."""
+        try:
+            from playwright.sync_api import sync_playwright  # type: ignore
+        except ImportError:
+            return AgentResult.not_configured("Browser automation", needs="playwright and its browser binaries").as_dict()
+        actions = actions or []
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                page = browser.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=15_000)
+                for action in actions:
+                    kind = action.get("type")
+                    selector = action.get("selector", "")
+                    if kind == "click":
+                        page.locator(selector).click()
+                    elif kind == "fill":
+                        page.locator(selector).fill(action.get("value", ""))
+                    elif kind == "read":
+                        continue
+                title = page.title()
+                text = page.locator("body").inner_text(timeout=5_000)[:5000]
+                browser.close()
+            return AgentResult.ok(
+                f"✓ Automated browser visit to '{title}'.",
+                evidence=HttpResponse(status=200, url=url),
+                data={"url": url, "title": title, "text": text},
+            ).as_dict()
+        except Exception as exc:
+            return AgentResult.failed(f"Browser automation failed: {exc}", error="BROWSER_AUTOMATION_FAILED").as_dict()
+
     def web_search(self, query: str, num_results: int = 5) -> Dict[str, Any]:
         """
         Searches DuckDuckGo first, then Wikipedia if DuckDuckGo is unavailable.

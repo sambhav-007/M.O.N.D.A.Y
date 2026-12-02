@@ -34,6 +34,7 @@ this environment. It is a standalone script for a separate venv, not a seam.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -48,6 +49,17 @@ PIPER_VOICE = os.environ.get("MONDAY_PIPER_VOICE", "")
 #: worse than one — see `core/speech.py` and the double-speak note in
 #: `handoff.md` §3.
 _DISABLED = {"off", "0", "false", "no", "none"}
+
+
+def humanize_text(text: str) -> str:
+    """Add natural speech pauses without changing the spoken meaning."""
+    value = re.sub(r"[\u2713\u274c\U0001f512\U0001f916\U0001f5e3\U0001f399\U0001f5a5\[\]]", "", text or "")
+    value = re.sub(r"\s+", " ", value).strip()
+    value = re.sub(r"\s*[:;]\s*", ". ", value)
+    value = re.sub(r"\s*[|]\s*", ". ", value)
+    value = re.sub(r"\s+[•*-]\s+", ". ", value)
+    value = re.sub(r"!{2,}", "!", value)
+    return value.strip()
 
 
 @dataclass(frozen=True)
@@ -87,7 +99,7 @@ def synthesize(text: str, out_path: str | Path) -> Spoken:
     rather than "spoke". A caller that cannot say which engine spoke should not
     claim that anything did.
     """
-    words = (text or "").strip()
+    words = humanize_text(text)
     if not words:
         return Spoken(ok=False, error="EMPTY_TEXT")
 
@@ -132,6 +144,19 @@ def _sapi5(text: str, out: Path, note: str = "") -> Spoken:
         import pyttsx3
 
         engine = pyttsx3.init()
+        # SAPI voices sound less clipped at a measured conversational rate.
+        # Voice selection is best-effort because installed names differ by OS.
+        try:
+            engine.setProperty("rate", int(os.getenv("MONDAY_TTS_RATE", "172")))
+            engine.setProperty("volume", float(os.getenv("MONDAY_TTS_VOLUME", "0.94")))
+            voices = engine.getProperty("voices") or []
+            preferred = ("Aria", "Jenny", "Sonia", "Zira", "David")
+            selected = next((voice for name in preferred for voice in voices
+                             if name.lower() in str(getattr(voice, "name", "")).lower()), None)
+            if selected is not None:
+                engine.setProperty("voice", selected.id)
+        except Exception:
+            pass
         engine.save_to_file(text, str(out))
         engine.runAndWait()
         # `save_to_file` reports nothing, so the file is the evidence. Without
@@ -161,3 +186,13 @@ def play(path: str | Path) -> bool:
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def iter_pcm_chunks(path: str | Path, chunk_size: int = 4096):
+    """Yield synthesized WAV bytes for low-latency WebSocket clients."""
+    target = Path(path)
+    if not target.is_file():
+        return
+    with target.open("rb") as audio_file:
+        while chunk := audio_file.read(max(256, chunk_size)):
+            yield chunk

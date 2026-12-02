@@ -318,16 +318,15 @@ class ToolRegistry:
         # Real support needs a hub to talk to — Home Assistant's REST API, MQTT,
         # or a vendor cloud — and a device to talk about.
         def toggle_smart_light(device_name: str = "Living Room Light", state: str = "on") -> Dict[str, Any]:
-            return AgentResult.unsupported(
-                f"switch '{device_name}' {state.lower().strip()}",
-                detail="No smart-home hub is configured, and MONDAY has no IoT "
-                       "integration yet — nothing here can reach a physical device.",
-            ).as_dict()
+            from core.smart_home import HomeAssistantClient
+
+            entity_id = device_name if "." in device_name else f"light.{device_name.lower().replace(' ', '_')}"
+            return HomeAssistantClient().toggle_light(entity_id, state)
 
         self.register_tool(
             "toggle_smart_light",
             "iot",
-            "NOT IMPLEMENTED — reports honestly that no smart-home hub is wired up.",
+            "Toggle a Home Assistant light entity when MONDAY_HA_URL and MONDAY_HA_TOKEN are configured.",
             toggle_smart_light,
             {"device_name": "str", "state": "str ('on' or 'off')"},
         )
