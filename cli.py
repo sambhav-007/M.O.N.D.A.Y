@@ -13,9 +13,7 @@ Usage
 
 from __future__ import annotations
 
-import os
 import sys
-import time
 from pathlib import Path
 
 # Add project root to sys.path
@@ -141,7 +139,7 @@ def run_interactive_shell() -> None:
                 table.add_column("Status", justify="center")
 
                 for h in history:
-                    tier_str = f"[green]T1[/]" if h.get("tier") == 1 else f"[red]T2[/]"
+                    tier_str = "[green]T1[/]" if h.get("tier") == 1 else "[red]T2[/]"
                     table.add_row(
                         h.get("timestamp", "")[:19].replace("T", " "),
                         h.get("action", ""),
@@ -182,7 +180,7 @@ def run_interactive_shell() -> None:
             # Display Result
             if result.get("success", False):
                 msg = result.get("message", "Action completed.")
-                console.print(f"\n[bold green]{msg}[/]")
+                console.print("\n" + msg, markup=False, highlight=False)
 
                 # Render specialized output widgets
                 if "breakdown" in result:
@@ -209,8 +207,8 @@ def run_interactive_shell() -> None:
                         console.print(f"  • [bold]{r.get('title')}[/]\n    [dim]{r.get('snippet')}[/dim]\n    [blue]{r.get('url')}[/blue]")
 
             else:
-                err = result.get("error", "Failed to execute command.")
-                console.print(f"\n[bold red]❌ Error: {err}[/]")
+                err = result.get("message") or result.get("error", "Failed to execute command.")
+                console.print(err, markup=False, highlight=False)
 
         except KeyboardInterrupt:
             console.print("\n[bold gold1]Use 'exit' to quit.[/]")

@@ -14,12 +14,13 @@ import sqlite3
 import re
 import math
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from core.config import MEMORIES_DB_PATH
+from core.providers import request_state
 from core.contracts import AgentResult, RecordStored, SystemQuery
 from core.security import log_action
 
@@ -91,6 +92,9 @@ class MemoryAgent:
                 cursor.execute(
                     "ALTER TABLE memories ADD COLUMN last_accessed TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
                 )
+            cursor.execute("""CREATE TABLE IF NOT EXISTS session_turns (
+                id INTEGER PRIMARY KEY, session TEXT NOT NULL, key TEXT, value TEXT)""")
+            cursor.execute("CREATE INDEX IF NOT EXISTS turns_by_session ON session_turns(session, id)")
             # ── Contacts are their own table, and that is the whole point ────
             # A contact used to be a `memories` row like "papa's number" =
             # "+91…", found by `recall`, which is a TF-IDF *similarity* search
@@ -291,14 +295,18 @@ class MemoryAgent:
         """Alias for remember()."""
         return self.remember(key, value, topic)
 
-    def recall(self, query: str, limit: int = 5) -> Dict[str, Any]:
+    def recall(self, query: str, limit: int = 5, *, contextual: bool = False) -> Dict[str, Any]:
         """
         Retrieves matching memories using exact key lookup or TF-IDF vector similarity.
         """
         query_clean = query.strip()
         with sqlite3.connect(MEMORIES_DB_PATH) as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT id, key, value, topic, access_count, last_accessed FROM memories")
+            state = request_state.get()
+            if contextual or (state and (state.key or state.private)):
+                cursor.execute("SELECT id,key,value,topic,access_count,last_accessed FROM memories WHERE topic != 'conversation_history'")
+            else:
+                cursor.execute("SELECT id,key,value,topic,access_count,last_accessed FROM memories")
             rows = cursor.fetchall()
 
         if not rows:
@@ -372,14 +380,15 @@ class MemoryAgent:
             method = "substring_fallback"
 
         msg = f"✓ Recalled {len(results)} memories matching '{query_clean}'." if results else f"Found 0 matching memories for '{query_clean}'."
-        if results:
+        if results and not (state and state.private):
             with sqlite3.connect(MEMORIES_DB_PATH) as conn:
                 conn.executemany(
                     "UPDATE memories SET access_count = access_count + 1, last_accessed = CURRENT_TIMESTAMP WHERE id = ?",
                     [(item["id"],) for item in results],
                 )
                 conn.commit()
-        log_action("recall_memory", query_clean, 1, "success", self.name, {"match_count": len(results)})
+        if not contextual:
+            log_action("recall_memory", query_clean, 1, "success", self.name, {"match_count": len(results)})
         return AgentResult.ok(
             msg,
             evidence=SystemQuery(
@@ -451,14 +460,48 @@ class MemoryAgent:
 
         return ExtractedList(extracted)
 
+    def inspect_facts(self):
+        with sqlite3.connect(MEMORIES_DB_PATH) as db:
+            rows = db.execute("SELECT key,value FROM memories WHERE topic != 'conversation_history' "
+                              "ORDER BY last_accessed DESC LIMIT 50").fetchall()
+        return AgentResult.ok("\n".join(f"{k} = {v}" for k,v in rows) or "No saved facts.",
+                              evidence=SystemQuery(source="memories.db", detail="saved facts")).as_dict()
+
+    def forget_fact(self, key):
+        with sqlite3.connect(MEMORIES_DB_PATH) as db:
+            count = db.execute("DELETE FROM memories WHERE key = ? COLLATE NOCASE "
+                               "AND topic != 'conversation_history'", (key,)).rowcount
+        if not count:
+            return AgentResult.failed("No saved fact with that exact key.", error="UNKNOWN_KEY").as_dict()
+        log_action("forget_fact", key, 1, "success", self.name)
+        return AgentResult.ok("Removed the saved fact. Past conversation logs are unchanged.",
+                              evidence=SystemQuery(source="memories.db", detail=f"{count} deleted")).as_dict()
+
+    def session_turns(self, session, limit):
+        with sqlite3.connect(MEMORIES_DB_PATH) as db:
+            rows = db.execute("SELECT key,value FROM session_turns WHERE session=? ORDER BY id DESC LIMIT ?",
+                              (session, limit)).fetchall()
+        return [dict(key=k, value=v, topic="conversation_history") for k,v in rows]
+
     def auto_store_conversation_turn(self, user_prompt: str, assistant_response: str, agent_name: str = "MasterPlanner") -> Dict[str, Any]:
         """Logs conversation turn to SQLite memory for multi-turn history retention."""
         if not user_prompt or not assistant_response:
             return AgentResult.failed(
                 "Empty prompt or response.", error="EMPTY_TURN"
             ).as_dict()
-        turn_key = f"turn_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        turn_val = f"Agent: {agent_name} | User: {user_prompt[:200]} | Assistant: {assistant_response[:200]}"
+        state = request_state.get()
+        if state and state.private:
+            return {}
+        turn_key = f"turn_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+        turn_val = f"Agent: {agent_name} | User: {user_prompt[:2000]} | Assistant: {assistant_response[:8000]}"
+        if state and state.key:
+            with sqlite3.connect(MEMORIES_DB_PATH) as db:
+                db.execute("INSERT INTO session_turns(session,key,value) VALUES (?,?,?)",
+                           (state.key, turn_key, turn_val))
+                db.execute("DELETE FROM session_turns WHERE session=? AND id <= "
+                           "(SELECT id FROM session_turns WHERE session=? ORDER BY id DESC LIMIT 1 OFFSET 500)",
+                           (state.key, state.key))
+            return AgentResult.ok("Turn saved.", evidence=RecordStored(store="memories.db", key=turn_key)).as_dict()
         res = self.remember(turn_key, turn_val, topic="conversation_history")
         # Reported success unconditionally, even when the write it delegates to
         # had failed. It now carries the store's own verdict.
@@ -472,7 +515,7 @@ class MemoryAgent:
 
     def get_contextual_memories(self, user_prompt: str, limit: int = 3) -> List[Dict[str, Any]]:
         """Pre-fetches memories relevant to the current user prompt."""
-        recall_res = self.recall(user_prompt, limit=limit)
+        recall_res = self.recall(user_prompt, limit=limit, contextual=True)
         return recall_res.get("matches", [])
 
     def get_proactive_suggestions(self) -> Dict[str, Any]:

@@ -15,10 +15,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pypdf
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 
 from core.contracts import AgentResult, FileRead, SystemQuery
 from core.security import log_action
+from core import retrieval
 
 
 class DocumentAgent:
@@ -131,7 +131,7 @@ class DocumentAgent:
         to retrieve the top relevant chunks matching the query.
         """
         all_chunks: List[str] = []
-        chunk_sources: List[Tuple[str, int]] = []
+        chunk_sources = []
 
         for doc_path in document_paths:
             path = Path(doc_path)
@@ -141,37 +141,27 @@ class DocumentAgent:
             if not ok or not text.strip():
                 continue
 
-            # Split into ~300 word chunks
-            words = text.split()
-            chunk_size = 300
-            for i in range(0, len(words), chunk_size):
-                chunk = " ".join(words[i : i + chunk_size])
+            for number, (location, chunk, digest) in enumerate(retrieval.passages(text), 1):
                 all_chunks.append(chunk)
-                chunk_sources.append((path.name, i // chunk_size + 1))
+                chunk_sources.append((path.name, number, location, digest))
 
         if not all_chunks:
             return AgentResult.failed("No valid documents found for search.", error="NO_DOCUMENTS").as_dict()
 
-        # Vectorize query + chunks
-        vectorizer = TfidfVectorizer(stop_words="english")
-        tfidf_matrix = vectorizer.fit_transform(all_chunks + [query])
-
-        query_vec = tfidf_matrix[-1]
-        chunk_vecs = tfidf_matrix[:-1]
-
-        similarities = cosine_similarity(query_vec, chunk_vecs)[0]
-        top_indices = similarities.argsort()[::-1][:4]
+        similarities, method = retrieval.rank(query, all_chunks)
+        top_indices = sorted(range(len(all_chunks)), key=lambda i: similarities[i], reverse=True)[:4]
 
         results = []
         for idx in top_indices:
             score = float(similarities[idx])
             if score > 0.05:
-                doc_name, chunk_num = chunk_sources[idx]
+                doc_name, chunk_num, location, digest = chunk_sources[idx]
                 results.append({
                     "document": doc_name,
                     "chunk": chunk_num,
                     "relevance_score": round(score, 4),
-                    "excerpt": all_chunks[idx][:350] + "...",
+                    "excerpt": retrieval.relevant(all_chunks[idx], query),
+                    "location": location, "digest": digest, "retrieval": method,
                 })
 
         log_action("rag_search", query, 1, "success", self.name, {"matches": len(results)})
@@ -179,7 +169,7 @@ class DocumentAgent:
         return AgentResult.ok(
             f"✓ Found {len(results)} relevant passages across {len(document_paths)} documents.",
             evidence=SystemQuery(
-                source="TF-IDF index",
+                source=method + " index",
                 detail=f"{len(all_chunks)} chunks from {len(document_paths)} documents",
             ),
             data={
@@ -294,21 +284,12 @@ class DocumentAgent:
         rag_res = self.rag_search(target_question, document_paths=doc_list)
         passages = rag_res.get("results", [])
 
-        passage_str = "\n".join([f"Passage {idx+1}: {p['excerpt']}" for idx, p in enumerate(passages[:3])])
-        if not passage_str:
-            passage_str = full_text[:1500]
-
-        answer = None
-        try:
-            from core.planner import TriModelCognitiveEngine
-            cog = TriModelCognitiveEngine()
-            prompt = f"Based on the following document passages:\n{passage_str}\n\nAnswer this question: '{target_question}'"
-            answer = cog.generate_cognitive_response(prompt)
-        except Exception:
-            pass
-
+        answer = retrieval.quoted_answer(target_question, passages)
         if not answer:
-            answer = f"Found relevant information in '{path_obj.name}':\n{passage_str[:400]}"
+            return AgentResult.failed(
+                f"I couldn't find a passage supporting that in {path_obj.name}.",
+                error="NO_MATCHING_PASSAGE", data={"passages_consulted": 0}
+            ).as_dict()
 
         log_action("ask_document_question", target_question, 1, "success", self.name)
         return AgentResult.ok(
@@ -318,6 +299,6 @@ class DocumentAgent:
                 "document": path_obj.name,
                 "question": target_question,
                 "answer": str(answer),
-                "passages_consulted": len(passages),
+                "passages_consulted": len(passages), "sources": passages[:3],
             },
         ).as_dict()

@@ -74,24 +74,15 @@ class TriModelCognitiveEngine:
     ) -> CognitiveResponseDict:
         """Queries generative Gemini API endpoint or cognitive engine for zero-shot reasoning."""
         from agents.vision_agent import GEMINI_ENDPOINT, load_gemini_api_key
-        api_key = load_gemini_api_key()
+        from core.providers import remote_allowed
+        api_key = load_gemini_api_key() if remote_allowed() else None
 
-        memories = retrieved_memories or context_memories or []
-        mem_context_str = ""
-        if memories:
-            mem_items = []
-            for m in memories:
-                if isinstance(m, dict):
-                    mem_items.append(f"• {m.get('key', 'info')}: {m.get('value', m)}")
-                else:
-                    mem_items.append(f"• {m}")
-            mem_context_str = "\nRelevant User Memory Context:\n" + "\n".join(mem_items)
-
+        # A hosted answer receives only the explicit question, never automatic memory.
         resp_text = None
         if api_key:
             # Header, not query string — see `VisionAgent._query_multimodal_api`.
             url = GEMINI_ENDPOINT
-            sys_prompt = f"You are M.O.N.D.A.Y., an advanced autonomous desktop AI assistant.{mem_context_str}\nUser Query: '{prompt}'"
+            sys_prompt = f"You are M.O.N.D.A.Y., an advanced autonomous desktop AI assistant.\nUser Query: '{prompt}'"
             payload = {"contents": [{"parts": [{"text": sys_prompt}]}]}
 
             try:
@@ -125,6 +116,6 @@ class TriModelCognitiveEngine:
             "response": resp_text,
             "cognitive_engine_active": True,
             "llm_backed": llm_backed,
-            "selected_model": getattr(self, "selected_model", "gemini-1.5-flash"),
+            "selected_model": GEMINI_ENDPOINT.split("/models/")[-1].split(":")[0],
             "success": llm_backed,
         })

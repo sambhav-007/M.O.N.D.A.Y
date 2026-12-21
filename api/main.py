@@ -7,13 +7,12 @@ for live demonstration, web site integration, and external execution.
 Usage
 -----
     pip install -r requirements.txt
-    uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
+    uvicorn api.main:app --reload --host 127.0.0.1 --port 8000
     # Open: http://localhost:8000/docs
 """
 
 from __future__ import annotations
 
-import io
 import os
 import sys
 import asyncio
@@ -45,8 +44,9 @@ import queue
 import threading
 import time
 
-import numpy as np
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+import secrets
+from urllib.parse import urlsplit
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -101,7 +101,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://127.0.0.1:8000", "http://localhost:8000"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -113,7 +113,29 @@ app.include_router(ml_component_router)
 
 
 # ── Request Schemas ────────────────────────────────────────────────────────────
+def _require_local(request):
+    local = {"127.0.0.1", "::1", "localhost"}
+    if request.client and request.client.host != "testclient":
+        if request.client.host not in local or request.url.hostname not in local:
+            raise HTTPException(403, "Desktop commands require a loopback connection.")
+    origin = request.headers.get("origin")
+    if origin and (urlsplit(origin).hostname not in local or origin != str(request.base_url).rstrip("/")):
+        raise HTTPException(403, "Use the local MONDAY console for desktop commands.")
+
+
+def _session(request: Request, response: Response):
+    _require_local(request)
+    session = request.cookies.get("monday_session")
+    if not session or len(session) != 64:
+        session = secrets.token_hex(32)
+        response.set_cookie("monday_session", session, httponly=True, samesite="strict")
+    return session
+
+
 class ExecuteRequest(BaseModel):
+    request_id: str = Field(default="", max_length=100)
+    approval_id: str = Field(default="", max_length=100)
+    conversation_id: str = Field(default="", max_length=100)
     command: str = Field(..., example="organize my Downloads folder", description="Natural language command")
     user_approved: bool = Field(
         default=False,
@@ -203,7 +225,7 @@ async def serve_desktop_app():
 
 
 @app.post("/agent/execute", tags=["Master Planner"])
-def execute_command(req: ExecuteRequest) -> Dict[str, Any]:
+def execute_command(req: ExecuteRequest, request: Request, response: Response) -> Dict[str, Any]:
     """
     **Master Multi-Agent Planner Execution Endpoint**
 
@@ -211,7 +233,9 @@ def execute_command(req: ExecuteRequest) -> Dict[str, Any]:
     Security Tier Check, and dispatches to the correct worker agent.
     """
     planner = get_planner()
-    return planner.process_command(req.command, user_approved=req.user_approved, context=req.context)
+    return planner.process_command(req.command, user_approved=req.user_approved, context=req.context,
+                                   session_id=_session(request, response) + req.conversation_id,
+                                   request_id=req.request_id, approval_id=req.approval_id)
 
 
 #: Sent when the pipeline has produced nothing for this long, so a proxy or a
@@ -232,7 +256,7 @@ def _sse(event: str, data: Dict[str, Any]) -> str:
 
 
 @app.post("/agent/stream", tags=["Master Planner"])
-def stream_command(req: ExecuteRequest) -> StreamingResponse:
+def stream_command(req: ExecuteRequest, request: Request) -> StreamingResponse:
     """
     **The same pipeline as `/agent/execute`, reported as it happens.**
 
@@ -263,6 +287,8 @@ def stream_command(req: ExecuteRequest) -> StreamingResponse:
     its own code repeatedly.
     """
     planner = get_planner()
+    cookie = Response()
+    session = _session(request, cookie) + req.conversation_id
     events: "queue.Queue[Any]" = queue.Queue()
     _DONE = object()
 
@@ -272,6 +298,7 @@ def stream_command(req: ExecuteRequest) -> StreamingResponse:
                 req.command,
                 user_approved=req.user_approved,
                 context=req.context,
+                session_id=session, request_id=req.request_id, approval_id=req.approval_id,
                 on_event=lambda kind, payload: events.put((kind, payload)),
             )
             events.put(("result", result))
@@ -302,15 +329,19 @@ def stream_command(req: ExecuteRequest) -> StreamingResponse:
             kind, payload = item
             yield _sse(kind, payload if isinstance(payload, dict) else {"value": payload})
 
-    return StreamingResponse(
+    response = StreamingResponse(
         frames(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-store",
             # Proxies that buffer would defeat the entire point.
             "X-Accel-Buffering": "no",
         },
     )
+    if "set-cookie" in cookie.headers:
+        response.headers["set-cookie"] = cookie.headers["set-cookie"]
+    return response
+
 
 
 @app.websocket("/agent/audio")
@@ -321,6 +352,11 @@ async def realtime_audio(websocket: WebSocket) -> None:
     frames never leave the process; this endpoint is transport plumbing for a
     future offline STT stream and provides immediate barge-in detection today.
     """
+    try:
+        _require_local(websocket)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     vad = PcmVad()
     total_audio = 0.0
@@ -352,7 +388,13 @@ async def realtime_duplex(websocket: WebSocket) -> None:
     ``{"type": "context", "data": {...}}``, or ``{"type": "cancel"}``.
     Binary messages are 16-bit mono PCM frames at 16 kHz.
     """
+    try:
+        _require_local(websocket)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
+    session_id = secrets.token_hex(32)
     session = DuplexSession()
     try:
         while True:
@@ -411,6 +453,7 @@ async def realtime_duplex(websocket: WebSocket) -> None:
                 result = await asyncio.to_thread(
                     planner.process_command,
                     command,
+                    session_id=session_id,
                     context=session.context_for_command(),
                     on_event=lambda event, data: None,
                 )
@@ -598,7 +641,6 @@ async def proactive_notifications(limit: int = 20) -> Dict[str, Any]:
 async def xai_explain_endpoint(command: str = "organize my downloads folder") -> Dict[str, Any]:
     """Returns SHAP feature importance breakdown explaining intent & routing decisions."""
     from ml.xai_explainer import explain_command_intent
-    planner = get_planner()
     explanation = explain_command_intent(command)
     return {
         "command": command,
@@ -612,7 +654,7 @@ if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
         "api.main:app",
-        host=os.getenv("API_HOST", "0.0.0.0"),
+        host=os.getenv("API_HOST", "127.0.0.1"),
         port=int(os.getenv("API_PORT", "8000")),
         reload=os.getenv("API_RELOAD", "true").lower() == "true",
         log_level=os.getenv("API_LOG_LEVEL", "info"),

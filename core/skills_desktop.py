@@ -401,7 +401,7 @@ def register_desktop_skills(registry: SkillRegistry, planner: Any) -> None:
         ).as_dict()
 
     registry.register(Skill(
-        name="find_file",
+        name="find_file", required=("name",), output_type="paths",
         read_only=True,
         description="Find a file by name in the user's own folders — it searches, it does not open or delete",
         patterns=[

@@ -111,7 +111,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
         return planner.computer_agent.get_battery_status()
 
     registry.register(Skill(
-        name="battery_status",
+        name="battery_status", output_type="battery", verification="system_query",
         read_only=True,
         description="Battery level and charging state",
         patterns=[
@@ -134,7 +134,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
         return planner.computer_agent.set_system_volume(int(level))
 
     registry.register(Skill(
-        name="set_volume",
+        name="set_volume", required=("level",), output_type="volume", verification="keypress_sent",
         description="Set the system volume to a level",
         patterns=[
             "[(set|change|put|turn|adjust)] [the] volume [to] {level:int}",
@@ -556,7 +556,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
         return planner.document_agent.summarize_document(target)
 
     registry.register(Skill(
-        name="summarize_document",
+        name="summarize_document", required=("path",), output_type="summary",
         read_only=True,
         description="Summarise a document",
         patterns=[

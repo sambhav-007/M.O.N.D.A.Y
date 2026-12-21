@@ -1,14 +1,9 @@
 """
 M.O.N.D.A.Y. — stage 3, the local language model.
 
-Stages 1 and 2 answer what was anticipated: 51 skills, 2,271 patterns, and a
-seven-class classifier. Everything else got "I'm not sure how to do that yet",
-which is honest and useless. This is the stage that answers the rest.
-
-It does **not** replace the stages above it. It runs only when both have
-declined, so the demo script, the Tier-2 gate and every offline guarantee are
-untouched by it — and when no model is available it declines too, leaving
-today's refusal exactly as it was.
+Explicit commands can be resolved directly by skills. Conversation requests
+use a tool-free answer path. For unresolved actions the planner offers a
+shortlist of eligible skills and validates any selection before dispatch.
 
 Two things it may return
 ------------------------
@@ -44,6 +39,10 @@ What the model is not allowed to do
 from __future__ import annotations
 
 import os
+import time
+
+from core import dialogue
+from core.providers import cancelled, local_host, metric
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -200,12 +199,7 @@ def build_tool_schema(registry: SkillRegistry) -> List[Dict[str, Any]]:
                 "parameters": {
                     "type": "object",
                     "properties": properties,
-                    # Nothing is required. A 3B model that cannot fill a slot
-                    # should still be able to select the right skill and let the
-                    # handler ask for what is missing — every handler already
-                    # answers "which file?" or "who should I message?" when
-                    # called with nothing, because stage 2 needed that too.
-                    "required": [],
+                    "required": list(skill.required),
                 },
             },
         })
@@ -261,7 +255,10 @@ class LlmStage:
         self._unavailable_reason = ""
         #: Set once a call has returned, which is the only proof the weights are
         #: loaded. Drives the first-call timeout — see `FIRST_CALL_TIMEOUT`.
+        self._names = set()
         self._model_is_warm = False
+        self._probe_time = 0.0
+        self._last_call = 0.0
 
     # ── Availability ─────────────────────────────────────────────────────────
     def available(self) -> bool:
@@ -275,11 +272,15 @@ class LlmStage:
         so a demo can guarantee the deterministic path is what is being shown.
         """
         if os.environ.get("MONDAY_LLM", "").strip().lower() in {"off", "0", "false", "no"}:
-            self._available, self._unavailable_reason = False, "disabled by MONDAY_LLM"
+            self._available, self._unavailable_reason = None, "disabled by MONDAY_LLM"
             return False
-        if self._available is not None:
+        if not local_host(self.host):
+            self._unavailable_reason = "local inference requires a loopback host"
+            return False
+        if self._available is not None and time.monotonic() - self._probe_time < (60 if self._available else 5):
             return self._available
 
+        self._probe_time = time.monotonic()
         try:
             import ollama
         except ImportError:
@@ -287,8 +288,10 @@ class LlmStage:
             return False
 
         try:
-            client = ollama.Client(host=self.host, timeout=PROBE_TIMEOUT)
+            client = ollama.Client(host=self.host, timeout=PROBE_TIMEOUT, trust_env=False)
             names = _model_names(client.list())
+            names = {name for name in names if "cloud" not in name.lower()}
+            self._names = names
         except Exception as exc:  # noqa: BLE001 — any failure means "not available"
             self._available = False
             self._unavailable_reason = f"no Ollama server at {self.host} ({type(exc).__name__})"
@@ -313,7 +316,8 @@ class LlmStage:
 
         # Ollama reports "llama3.2:3b"; a bare "llama3.2" should still match.
         wanted = self.model.split(":")[0]
-        if not any(n.split(":")[0] == wanted for n in names):
+        matched = self.model in names or (":" not in self.model and any(n.split(":")[0] == wanted for n in names))
+        if "cloud" in self.model.lower() or not matched:
             self._available = False
             self._unavailable_reason = (
                 f"model '{self.model}' is not pulled (have: {', '.join(sorted(names)) or 'none'})"
@@ -371,46 +375,89 @@ class LlmStage:
         # The first call loads the weights; the rest are answered by a resident
         # model. Ollama's own `keep_alive` (5 minutes by default) is what keeps
         # it resident, so a session of ordinary use pays this once.
-        timeout = CHOOSE_TIMEOUT if self._model_is_warm else FIRST_CALL_TIMEOUT
+        if cancelled():
+            return None
+        warm = self._model_is_warm and time.monotonic() - self._last_call < 270
+        timeout = CHOOSE_TIMEOUT if warm else FIRST_CALL_TIMEOUT
 
         try:
             import ollama
 
-            client = ollama.Client(host=self.host, timeout=timeout)
-            # Prior turns first, then the command. This is what makes "and tell
-            # mum too" mean anything: on its own it names no action and no
-            # recipient, and every stage before this one is stateless by design.
-            messages: List[Dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
-            # Stored facts, before the turns. "What did I say my wifi password
-            # was" is answerable from `memories.db` and from nowhere else in the
-            # cascade; this is the context the deleted Gemini path used to
-            # receive, and dropping it silently on the way to one LLM path would
-            # have been a capability quietly lost in a cleanup.
+            client = ollama.Client(host=self.host, timeout=timeout, trust_env=False)
+            tools = [] if direct_answer else self._tools
+            if tools and dialogue.enabled():
+                tools = dialogue.shortlist(tools, command)
+            writing = dialogue.enabled() and (direct_answer or not tools)
+            rule, fmt, count = dialogue.spec(command) if writing else (SYSTEM_PROMPT, None, 0)
+            if writing and history:
+                items = dialogue.ordered_items(history)
+                if items:
+                    rule += " Preserve the exact order of the previous options. Interpret ordinals as list positions."
+            messages = [{"role": "system", "content": rule}]
             context = memory_context(memories)
             if context:
-                messages.append({"role": "system", "content": context})
-            messages.extend(history or [])
+                messages.append({"role": "system", "content": context[:900]})
+            messages.extend(dialogue.context(history, 5200 if writing else 2400))
             messages.append({"role": "user", "content": command})
-
-            call = dict(
-                model=self.model,
-                messages=messages,
-                tools=[] if direct_answer else self._tools,
-                # Deterministic-ish: this is a routing decision, not prose.
-                options={"temperature": 0.0},
-            )
-            if on_token is None:
-                response = client.chat(**call)
-            else:
-                response = self._collect(client.chat(stream=True, **call), on_token)
-        except Exception:  # noqa: BLE001
+            selected_model = (os.getenv("MONDAY_ANSWER_MODEL") or self.model) if writing else self.model
+            # A configured model still has to be a local tag on this server.
+            if selected_model != self.model and selected_model not in self._names:
+                self._unavailable_reason = "answer model is not installed locally"
+                return None
+            call = dict(model=selected_model, messages=messages, tools=tools,
+                        options={"temperature": 0.0, "num_predict": 1152 if writing else 256})
+            metric("tools", len(tools))
+            if fmt:
+                call["format"] = fmt
+            checked = bool(fmt or count)
+            for attempt in range(2):
+                if cancelled():
+                    return None
+                if on_token and not checked and not tools:
+                    response = self._collect(client.chat(stream=True, **call), on_token)
+                else:
+                    response = client.chat(**call)
+                if cancelled():
+                    return None
+                if checked or not on_token:
+                    metric("first_token_ms")
+                self._last_call = time.monotonic()
+                self._model_is_warm = True
+                for name in ("prompt_eval_count", "eval_count", "load_duration"):
+                    value = _field(response, name)
+                    if isinstance(value, int):
+                        metric(name, value)
+                msg = _field(response, "message") or {}
+                calls = _field(msg, "tool_calls") or []
+                allowed = {tool["function"]["name"] for tool in tools}
+                if calls:
+                    if len(calls) != 1 or _field(_field(calls[0], "function"), "name") not in allowed:
+                        return None
+                    break
+                if not checked:
+                    break
+                try:
+                    answer = dialogue.render(_field(msg, "content") or "", fmt, count, command)
+                    if on_token:
+                        on_token(answer)
+                    return LlmChoice(text=answer, model=selected_model)
+                except (ValueError, TypeError) as exc:
+                    if attempt:
+                        return LlmChoice(text="I couldn't meet the requested format. Please simplify the constraint.", model=self.model)
+                    messages[-1] = {"role": "user", "content": command + "\nPlease retry. " + str(exc)}
+        except Exception as exc:
+            metric("inference_error", type(exc).__name__)
+            self._model_is_warm = False
+            self._unavailable_reason = type(exc).__name__
             return None
 
-        # Only a call that came back proves the weights are resident. Setting
-        # this on the attempt would mean one timed-out cold start permanently
-        # shortened every later timeout.
-        self._model_is_warm = True
-        return self._read(response)
+        choice = self._read(response)
+        if choice and choice.text and writing:
+            warning = dialogue.code_error(command, choice.text)
+            if warning:
+                return LlmChoice(text=warning + " Ask me to revise it before use.", model=selected_model)
+            return LlmChoice(text=choice.text, model=selected_model)
+        return choice
 
     @staticmethod
     def _collect(chunks: Any, on_token: Any) -> Dict[str, Any]:
@@ -423,13 +470,19 @@ class LlmStage:
         """
         text: List[str] = []
         tool_calls: Any = None
+        last = {}
         for chunk in chunks:
+            last = chunk
+            if cancelled():
+                break
             message = _field(chunk, "message") or {}
             calls = _field(message, "tool_calls")
             if calls:
                 tool_calls = calls
             fragment = _field(message, "content") or ""
             if fragment:
+                if not text:
+                    metric("first_token_ms")
                 text.append(str(fragment))
                 try:
                     on_token(str(fragment))
@@ -437,7 +490,8 @@ class LlmStage:
                     # A consumer that has gone away — a closed SSE connection —
                     # must not turn into a failed routing decision.
                     pass
-        return {"message": {"content": "".join(text), "tool_calls": tool_calls}}
+        return {"message": {"content": "".join(text), "tool_calls": tool_calls},
+                **{key: _field(last, key) for key in ("prompt_eval_count", "eval_count", "load_duration")}}
 
     def _read(self, response: Any) -> Optional[LlmChoice]:
         """Reads a choice out of whatever shape the client handed back.

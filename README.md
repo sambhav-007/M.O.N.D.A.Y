@@ -9,6 +9,21 @@
   <a href="https://github.com/sambhav-007/M.O.N.D.A.Y/actions/workflows/ci.yml"><img src="https://github.com/sambhav-007/M.O.N.D.A.Y/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
 
+## Try Pilot and conversation
+
+Run `py -3.12 app.py` after [installing the dependencies](#install-on-windows). On Windows, select **PILOT** or say “Pilot mode. Add twelve and thirty.” You should see the cursor click through Calculator and check its display. Continue with “Now multiply seven by eight.” Pilot moves the **real pointer**. Move the mouse yourself, press Escape twice during a run, or use `/stop` to interrupt. Say “Pilot off” to exit.
+
+| Try this | What happens |
+|---|---|
+| `show controls in Notepad` followed by `point at #2` | Pilot reads visible Windows controls and highlights one. You can say “click number two”. |
+| `/pilot open Notepad and type "Hello from Monday"` | Checks for one blank editor and verifies the text. Leaves the tab unsaved. |
+| `/pilot guide find the search box in Chrome` | A local model suggests a numbered target in an open browser. Clicking requires your command. |
+| `/ask Compare SQLite and PostgreSQL in a two-row table` | Uses an installed local model. Follow up with “Which one should I use for a small app?” |
+| `/brief` or `remind me to call Sam in 20 minutes` | Reads local calendar entries and timers, or saves a reminder. Keep MONDAY running for alerts. |
+| `/models`, `/private on`, `/memories`, `/forget <key>`, `/new` | Checks model status or manages the conversation and saved facts. |
+
+See [setup, examples and verification](reports/intelligence_upgrade.md) and [OpenUltron attribution](core/pilot/SOURCES.md).
+
 ## Product demo
 
 A public video is not available yet. For a live, network-independent
@@ -52,7 +67,9 @@ flowchart LR
     D --> H[Selected skill]
     L --> H
     L -->|Answer directly| O[Result to user]
-    L -->|No answer| M[Optional remote read-only model]
+    P -->|Explicit /cloud| M[Optional hosted answer model]
+    P -->|Explicit Pilot| V[Guarded Windows controls]
+    V --> C
     M -->|Answer only| O
     H --> G{Action needs approval?}
     G -->|Confirmed or not required| A[Skill handler / specialist agent]
@@ -73,8 +90,7 @@ record.
 2. The router tries explicit patterns, then a sufficiently confident intent
    classification.
 3. If those stages decline, optional local model assistance may select a skill
-   or answer directly. A configured remote model can only answer; it cannot
-   select or execute a skill.
+   or answer directly. Use /cloud to request a hosted answer when configured.
 4. The selected handler runs. Gated actions pause for confirmation, and
    non-read-only model suggestions are proposed rather than run automatically.
 5. M.O.N.D.A.Y. returns the result and records the action in local history.
@@ -132,7 +148,8 @@ For CLO mapping, datasets, evaluation methodology, and academic evidence, see
    ```
 
    If the desktop window is unavailable, the same interface is served by the
-   local API at `http://127.0.0.1:8000/app`. Start the API directly with:
+   local API at `http://127.0.0.1:8000/app` by default. If another process is
+   using that port, use the port printed at startup. Start the API directly with:
 
    ```powershell
    py -3.12 -m uvicorn api.main:app --host 127.0.0.1 --port 8000
@@ -149,7 +166,7 @@ documented in [.env.example](.env.example). To customize them, copy the file
 and edit `.env`:
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 Never commit `.env` or real credentials. Ollama is optional for local language
@@ -219,6 +236,4 @@ testing, and pull request guidance. Please report bugs and propose changes in
 
 ## License
 
-No `LICENSE` file is currently present, so the project has not yet declared an
-open-source license. A license should be chosen and added before public launch;
-do not assume that reuse or redistribution is permitted.
+The original MONDAY code has no declared project-wide license. The [OpenUltron components](core/pilot/SOURCES.md) retain their Apache 2.0 license and notice. Check the applicable terms before redistributing any portion of this repository.

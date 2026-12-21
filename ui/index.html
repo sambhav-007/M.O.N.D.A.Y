@@ -66,9 +66,20 @@
     .eyebrow { color: #929592; font: 10px var(--mono); letter-spacing: .12em; }
     .presence-state { color: var(--gold-soft); font: 12px var(--mono); letter-spacing: .08em; }
     .presence-caption { max-width: min(620px, 82vw); color: #b7bbb7; font: 11px var(--mono); line-height: 1.55; }
-    .presence-result-panel { max-width: min(620px, 82vw); max-height: 28vh; overflow-y: auto; padding-top: 7px; border-top: 1px solid rgba(255,255,255,.07); }
+    .presence-readout:has(.presence-result-panel:not(.hidden)) { width:min(650px, calc(100vw - 36px)); padding:14px 18px; border-radius:9px; background:rgba(10,12,12,.92); }
+    .presence-result-panel { width:100%; max-height: min(52vh, calc(100vh - 305px)); overflow-y: auto; padding-top: 7px; border-top: 1px solid rgba(255,255,255,.07); }
+    .answer-body { text-align:left; white-space:normal; overflow-wrap:anywhere; }
+    .answer-body div { white-space:pre-wrap; }
+    .answer-body table { border-collapse:collapse; margin:10px 0; width:100%; font-size:inherit; }
+    .answer-body th, .answer-body td { padding:6px 9px; border:1px solid #ffffff2b; vertical-align:top; }
+    .answer-body code { color:#ffdfac; font-family:Consolas,monospace; }
+    .answer-body pre { padding:12px; background:#101116; overflow:auto; white-space:pre; }
+    .answer-body a, .answer-body button, .answer-body th { color:#ffcc87; }
+    .answer-body button { border:1px solid #ffffff33; padding:2px 8px; margin:6px 0; border-radius:6px; }
+    .answer-body h4 { font-weight:700; margin-top:8px; }
+    #pilot-btn[aria-pressed="true"] { color:#ffc275; background:#442b15; border-color:#f9b65e; }
     .presence-result-panel.hidden { display: none; }
-    .presence-result { margin-top: 4px; color: var(--text); font: 12px/1.6 'Plus Jakarta Sans', sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .presence-result { margin-top: 4px; color: var(--text); font: 14px/1.6 'Plus Jakarta Sans', sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
     .presence-agent { min-height: 0; color: var(--cyan); font: 10px var(--mono); }
     .presence-agent:empty { display: none; }
     .command-dock { width: min(650px, calc(100vw - 36px)); pointer-events: auto; }
@@ -165,6 +176,11 @@
     </div>
 
     <div class="right-controls flex items-center gap-2 font-mono text-xs no-drag">
+      <button id="pilot-btn" class="voice-pill" aria-pressed="false" onclick="togglePilot()"
+              title="AI cursor · move the mouse or press Esc twice to interrupt">
+        <svg width="14" height="16" viewBox="0 0 16 18" fill="currentColor" aria-hidden="true"><path d="M1 1L15 11L8 11L4 17Z"/></svg>
+        <span id="pilot-label">PILOT</span>
+      </button>
       <button id="live-btn" onclick="Voice.toggleLive()" title="Always-on listening — say &quot;Monday&quot; (Ctrl+L)" class="voice-pill">
         <span id="live-dot" class="status-dot" style="background:#6f7774;box-shadow:none"></span>
         <span id="live-btn-text">VOICE: OFF</span>
@@ -653,11 +669,21 @@
         const heard = text.toLowerCase().replace(/[^a-z0-9 ]/g, '');
         if (!heard) return false;
         if (said.includes(heard)) return true;
-        // Or a decent overlap of the words we are in the middle of saying.
-        const heardWords = heard.split(/\s+/).filter(w => w.length > 3);
-        if (!heardWords.length) return false;
-        const hits = heardWords.filter(w => said.includes(w)).length;
-        return hits / heardWords.length >= 0.6;
+        // Adapted from OpenUltron assistant_tools.is_own_echo (Apache-2.0, core/pilot/NOTICE).
+        // Recognizers drop endings. Count matching runs rather than scattered shared words.
+        const h = heard.split(/\s+/).filter(Boolean).slice(0, 80);
+        const p = said.split(/\s+/).filter(Boolean).slice(-180);
+        if (h.length < 4) return false;
+        const cut = new Set();
+        for (let i = 0; i < h.length; i++) {
+          for (let j = 0; j < p.length; j++) {
+            let k = 0;
+            while (i + k < h.length && j + k < p.length &&
+              (h[i+k] === p[j+k] || (h[i+k].length >= 4 && p[j+k].startsWith(h[i+k].slice(0, 4))))) k++;
+            if (k >= 3) for (let n = 0; n < k; n++) cut.add(i + n);
+          }
+        }
+        return cut.size >= .7 * h.length;
       },
 
       // ── Wake word ─────────────────────────────────────────────────────────
@@ -1151,7 +1177,8 @@
       const panel = document.getElementById('presence-result-panel');
       const result = document.getElementById('presence-result');
       if (!panel || !result) return;
-      result.innerText = message || '';
+      richReply(result, message || '');
+      panel.scrollTop = 0;
       panel.classList.toggle('hidden', !message);
     }
 
@@ -1184,7 +1211,8 @@
       const row = activePipeline.querySelector(`[data-step="${label}"] .step-value`);
       if (!row) return;
       const copy = row.querySelector('.whitespace-pre-wrap');
-      if (copy) copy.innerText = value || '';
+      if (copy && label === 'RESULT' && tone !== 'muted') richReply(copy, value || '');
+      else if (copy) copy.innerText = value || '';
       else row.innerText = value || '';
       row.classList.remove('muted', 'accent', 'cool');
       if (tone) row.classList.add(tone);
@@ -1287,7 +1315,8 @@
           name.innerText = label;
           const text = document.createElement('span');
           text.className = 'task-detail-value';
-          text.innerText = value;
+          if (key === 'result') richReply(text, value);
+          else text.innerText = value;
           row.append(name, text);
           taskDetails.appendChild(row);
         }
@@ -1375,7 +1404,105 @@
       sendCommand();
     }
 
+    // Build only known DOM nodes. Source text and model output never become HTML.
+    function richReply(root, text) {
+      root.replaceChildren();
+      root.classList.add('answer-body');
+      const add = (parent, tag, value) => {
+        const el = document.createElement(tag);
+        if (value != null) el.textContent = value;
+        parent.append(el);
+        return el;
+      };
+      const inline = (parent, line) => {
+        for (const part of line.split(/(\*\*[^*]+\*\*|\x60[^\x60]+\x60|https?:\/\/[^\s<>]+)/g)) {
+          if (part.startsWith('**')) add(parent, 'strong', part.slice(2,-2));
+          else if (part.startsWith('\x60')) add(parent, 'code', part.slice(1,-1));
+          else if (/^https?:\/\//.test(part)) {
+            const a = add(parent, 'a', part);
+            a.href = part;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+          } else parent.append(document.createTextNode(part));
+        }
+      };
+      const lines = String(text).replace(/^💭\s*/, '').split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/^\s*\x60{3}/.test(line)) {
+          const block = add(root, 'div');
+          const copy = add(block, 'button', 'Copy code');
+          const code = [];
+          while (++i < lines.length && !/^\s*\x60{3}/.test(lines[i])) code.push(lines[i]);
+          const raw = code.join('\n');
+          add(add(block, 'pre'), 'code', raw);
+          copy.onclick = async () => {
+            try { await navigator.clipboard.writeText(raw); copy.textContent = 'Copied'; }
+            catch { copy.textContent = 'Select code to copy'; }
+          };
+        } else if (line.startsWith('|') && /^\|[\s:|-]*-/.test(lines[i+1] || '')) {
+          const table = add(root, 'table');
+          const start = i;
+          for (; i < lines.length && lines[i].startsWith('|'); i++) {
+            if (i === start+1) continue;
+            const row = add(table, 'tr');
+            for (const cell of lines[i].replace(/^\||\|$/g,'').split('|')) {
+              inline(add(row, i === start ? 'th' : 'td'), cell.trim());
+            }
+          }
+          i--;
+        } else {
+          const heading = /^#{1,4}\s+/.test(line);
+          const el = add(root, heading ? 'h4' : 'div');
+          inline(el, line.replace(/^#{1,4}\s+/, '').replace(/^\s*[-*] /,'• ') || '\u00a0');
+        }
+      }
+    }
+
+    const conversationId = sessionStorage.getItem('monday.chat') || crypto.randomUUID();
+    sessionStorage.setItem('monday.chat', conversationId);
+    let approvalId = '';
+    let sending = false;
+    let pilotTimer = 0;
+    function paintPilot(enabled) {
+      const btn = document.getElementById('pilot-btn');
+      btn.setAttribute('aria-pressed', String(enabled));
+      document.getElementById('pilot-label').textContent = enabled ? 'PILOT ON' : 'PILOT';
+      clearTimeout(pilotTimer);
+      if (enabled) pilotTimer = setTimeout(() => paintPilot(false), 300000);
+    }
+    function togglePilot() {
+      if (sending) { stopReply(); return; }
+      const input = getCommandInput();
+      const draft = input.value;
+      input.value = document.getElementById('pilot-btn').getAttribute('aria-pressed') === 'true'
+        ? '/pilot off' : '/pilot on';
+      sendCommand();
+      input.value = draft;
+    }
+    async function stopReply() {
+      if (!sending) return;
+      await fetch('/agent/execute', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({command: '/stop', conversation_id: conversationId})
+      });
+    }
+
     async function sendCommand() {
+      if (sending) {
+        const input = getCommandInput();
+        if (input && /^(\/stop|cancel|stop)$/i.test(input.value.trim())) {
+          input.value = '';
+          await stopReply();
+        }
+        return;
+      }
+      sending = true;
+      try { await submitCommand(); }
+      finally { sending = false; }
+    }
+
+    async function submitCommand() {
       const input = getCommandInput();
       const cmd = input.value.trim();
       if (!cmd) return;
@@ -1390,7 +1517,7 @@
       setEntityMode('thinking');
 
       // Check PyWebView native Python bridge first
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.execute_command) {
+      if (window.location.protocol === 'file:' && window.pywebview && window.pywebview.api && window.pywebview.api.execute_command) {
         try {
           const data = await window.pywebview.api.execute_command(cmd);
           const ic = data.intent_classification || {};
@@ -1407,7 +1534,8 @@
           renderResult(activePipeline, ic, exec, msg, route, data.rl_routing);
           return;
         } catch (bridgeErr) {
-          console.warn("PyWebView API bridge error, falling back to HTTP fetch:", bridgeErr);
+          showPresenceResult('The desktop bridge stopped responding. Check the action history before retrying.');
+          return;
         }
       }
 
@@ -1430,6 +1558,11 @@
       let streamed = '';    // model-written text accumulated from `token` events
       const setStatus = (text) => {
         setPipelineValue('RESULT', text, 'muted');
+        const live = document.getElementById('presence-result');
+        if (live) {
+          live.textContent = text;
+          live.parentElement.classList.remove('hidden');
+        }
       };
 
       try {
@@ -1448,7 +1581,8 @@
           // a flag the client sets on every request. This used to send
           // user_approved:true unconditionally, which answered a question the
           // user was never asked.
-          body: JSON.stringify({ command: cmd }),
+          body: JSON.stringify({command: cmd, conversation_id: conversationId,
+            request_id: crypto.randomUUID(), approval_id: approvalId}),
           signal: controller.signal
         });
         if (!res.ok || !res.body) throw new Error(`Server returned status ${res.status}`);
@@ -1487,6 +1621,8 @@
               setPipelineValue('ROUTING', body.stage || '', body.stage ? 'cool' : '');
               setPipelineValue('AGENT / SKILL', body.skill || '', body.skill ? 'cool' : '');
               setEntityMode('executing');
+            } else if (name === 'progress' || name === 'consulting_remote') {
+              setStatus(body.step || 'Consulting hosted model…');
             } else if (name === 'consulting_model') {
               setStatus(`Consulting ${body.model || 'configured model'}…`);
             } else if (name === 'token') {
@@ -1520,6 +1656,8 @@
           ? `No response for ${IDLE_LIMIT_MS / 1000}s — the engine may be busy or stopped.`
           : (err.message || err);
         setPipelineValue('RESULT', note);
+        showPresenceResult(note);
+        approvalId = '';
         if (activeExecution) {
           activeExecution.status = 'Needs attention';
           activeExecution.fields.result = note;
@@ -1539,6 +1677,8 @@
     // one of them quietly kept a field the other had dropped.
     function renderResult(card, ic, exec, msg, route, rl) {
       if (!card) return;
+      approvalId = exec.approval_id || '';
+      paintPilot(Boolean(exec.pilot_active));
       Voice.expectReply(exec);
       showPresenceResult(msg);
       updatePipeline(ic, route, rl, exec, msg);

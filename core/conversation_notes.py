@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 #: Topic for the durable notes, distinct from `conversation_history` so recall,
 #: stage 3's memory context, and this module can each treat them differently.
@@ -65,7 +65,7 @@ _TURN = re.compile(
 )
 
 #: Keys are `turn_YYYYmmdd_HHMMSS`.
-_TURN_KEY = re.compile(r"^turn_(?P<stamp>\d{8}_\d{6})$")
+_TURN_KEY = re.compile(r"^turn_(?P<stamp>\d{8}_\d{6})(?:_\d{6})?$")
 
 #: Windows a person names out loud, in the order they are tried.
 _WINDOWS: List[Tuple[str, Optional[timedelta]]] = [

@@ -18,7 +18,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import psutil
 from PIL import ImageGrab
@@ -65,6 +65,8 @@ class ComputerAgent:
 
         # Check safety permission (Tier 1 autonomous)
         perm = evaluate_action_permission("organize_directory", str(path), "desktop_automation", "computer")
+        if perm.get("requires_approval"):
+            return {"success": False, "message": perm["confirmation_prompt"], "error": "NEEDS_APPROVAL"}
 
         moved_summary: Dict[str, List[str]] = {cat: [] for cat in EXTENSION_CATEGORIES}
         moved_summary["Other"] = []
@@ -549,7 +551,8 @@ class ComputerAgent:
         return AgentResult.ok(
             f"✓ Battery is at {pct}% ({state}).",
             evidence=SystemQuery(source="psutil.sensors_battery", detail=f"{pct}%, plugged={plugged}"),
-            data={"has_battery": True, "percentage": pct, "power_plugged": plugged},
+            data={"has_battery": True, "percentage": pct, "power_plugged": plugged,
+                  "seconds_left": getattr(battery, "secsleft", None)},
         ).as_dict()
 
     def get_network_info(self) -> Dict[str, Any]:

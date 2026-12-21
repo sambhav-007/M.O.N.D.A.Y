@@ -17,7 +17,6 @@ agreement. `core/conversation_notes.py` carries the rest of that reasoning.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any, Dict, List
 
 from core.contracts import AgentResult, RecordStored, SystemQuery
@@ -40,7 +39,14 @@ MAX_TURNS = 200
 
 def _stored_turns(planner: Any, since: Any = None) -> List[Dict[str, str]]:
     """Every conversation turn on record, newest last, within the window."""
-    rows = planner.memory_agent.list_memories() if hasattr(planner.memory_agent, "list_memories") else None
+    from core.providers import request_state
+    state = request_state.get()
+    if state and state.private:
+        return []
+    if state and state.key:
+        rows = planner.memory_agent.session_turns(state.key, MAX_TURNS)
+    else:
+        rows = planner.memory_agent.list_memories() if hasattr(planner.memory_agent, "list_memories") else None
     if rows is None:
         # `list_memories` is the tidy path; `recall` with an empty query is the
         # one that exists. Read the table directly rather than inventing an

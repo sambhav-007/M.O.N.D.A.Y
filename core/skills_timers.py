@@ -195,6 +195,7 @@ def register_timer_skills(registry: SkillRegistry, planner: Any) -> None:
         # `answer_question`'s "(what is|what are) {topic}" — so "what alarms do
         # i have set" became a Wikipedia lookup of "alarms do i have set".
         patterns=[
+            "(list|show) [my] reminders",
             "[(what|which)] (timers|alarms) [(do i have|are set|are there)]",
             "[(what|which)] (timers|alarms) (do|did) i (have|set) [set]",
             "[(what|which)] (timers|alarms) i (have|set) [set]",
@@ -242,7 +243,7 @@ def register_timer_skills(registry: SkillRegistry, planner: Any) -> None:
         patterns=[
             "cancel [(the|my)] (timer|alarm)",
             "cancel [(the|my)] (timers|alarms)",
-            "cancel [(the|my)] (timer|alarm) {which}",
+            "cancel [(the|my)] (timer|alarm|reminder) {which}",
             "(stop|clear|delete|remove) [(the|my)] (timer|alarm)",
             "(stop|clear|delete|remove) [(the|my)] (timers|alarms)",
             "(stop|clear|delete|remove) [(the|my)] (timer|alarm) {which}",

@@ -41,6 +41,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
+from core import dialogue
+from core.providers import cancelled
 from core.skills import Skill, SkillRegistry
 from core.slot_sanity import implausible
 import re
@@ -139,8 +141,14 @@ class Router:
         """
         # ── Stage 1: patterns ────────────────────────────────────────────────
         rejected_parse = ""
+        command = command.strip()
         match = self.registry.match_pattern(command)
-        if match is not None:
+        direct = dialogue.answer_first(command, match.intent if match else "")
+        # Model-free factual questions retain the existing lookup path.
+        if direct and match and match.intent == "answer_question" and not dialogue.text_request(command):
+            if self.llm is None or (hasattr(self.llm, "available") and not self.llm.available()):
+                direct = False
+        if match is not None and not direct:
             skill = self.registry.get(match.intent)
             if skill is not None:
                 # Matching is not the same as being right. `book me a flight to
@@ -174,7 +182,7 @@ class Router:
             )
 
         # ── Stage 2: the classifier ──────────────────────────────────────────
-        if intent and confidence >= MIN_INTENT_CONFIDENCE:
+        if not direct and intent and confidence >= MIN_INTENT_CONFIDENCE:
             candidates = self.registry.by_intent(intent)
             if len(candidates) == 1:
                 return RoutingDecision(
@@ -214,31 +222,37 @@ class Router:
         # Last, and only when both stages above have declined — so nothing here
         # can change what a pattern already decided, and the offline guarantees
         # of stage 1 are untouched by whether a model happens to be running.
-        if self.llm is not None:
+        cloud = command.lower().startswith("/cloud ")
+        if self.llm is not None and not cloud:
             # The only slow step in the cascade, and the only one worth
             # announcing: stages 1 and 2 answer in under a millisecond, while a
             # cold model can take a minute or more to load. A caller that says
             # nothing here looks hung.
             if emit is not None:
                 emit("consulting_model", {"model": getattr(self.llm, "model", "")})
+            prompt = command[5:] if command.lower().startswith("/ask ") else command
             choose_args = dict(
                 on_token=(lambda f: emit("token", {"text": f})) if emit else None,
                 history=history,
                 memories=memories,
-                direct_answer=bool(_DIRECT_ANSWER_RE.match(command.strip())),
+                direct_answer=direct or bool(_DIRECT_ANSWER_RE.match(command.strip())),
             )
             try:
-                choice = self.llm.choose(command, **choose_args)
+                choice = self.llm.choose(prompt, **choose_args)
             except TypeError as exc:
                 # Keep compatibility with injected model adapters written before
                 # direct-answer mode existed. Do not hide other TypeErrors.
                 if "direct_answer" not in str(exc):
                     raise
                 choose_args.pop("direct_answer", None)
-                choice = self.llm.choose(command, **choose_args)
-            if choice is not None and choice.skill:
+                choice = self.llm.choose(prompt, **choose_args)
+            if not direct and choice is not None and choice.skill:
                 skill = self.registry.get(choice.skill)
                 if skill is not None:
+                    if dialogue.enabled() and skill.read_only:
+                        error = skill.input_error(choice.arguments, command)
+                        if error:
+                            return RoutingDecision(stage="clarify", reason=error, intent=intent, confidence=confidence)
                     note = ""
                     if choice.dropped:
                         note = f", dropped {', '.join(sorted(choice.dropped))}"
@@ -272,10 +286,18 @@ class Router:
         # declined, so nothing it says can displace a pattern, a classification
         # or a local model. It cannot name a skill because it is never asked
         # for one.
-        if self.remote is not None and self.remote.available():
+        if cancelled():
+            return RoutingDecision(stage="fallback", reason="cancelled")
+        if (self.remote is not None and not command.lower().startswith("/ask ")
+                and (cloud or not getattr(self.remote, "explicit_only", False))
+                and self.remote.available()):
             if emit is not None:
                 emit("consulting_remote", {"model": getattr(self.remote, "model", "")})
-            text = self.remote.answer(command, memories=memories, history=history)
+            if getattr(self.remote, "streams", False):
+                text = self.remote.answer(command[7:] if cloud else command,
+                                          on_token=(lambda f: emit("token", {"text": f})) if emit else None)
+            else:
+                text = self.remote.answer(command[7:] if cloud else command, memories=memories, history=history)
             if text:
                 return RoutingDecision(
                     stage="remote_answer",

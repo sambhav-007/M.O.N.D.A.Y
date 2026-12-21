@@ -3,7 +3,7 @@ M.O.N.D.A.Y. — Real Multimodal Screen Vision Agent
 ===================================================
 Provides real-time screen awareness by capturing active desktop screenshots,
 converting to Base64 payloads, and evaluating visual content via Multimodal
-Gemini 1.5/2.5 Flash Vision API or active window inspection.
+a local vision model, opt-in Gemini or active window inspection.
 """
 
 from __future__ import annotations
@@ -34,7 +34,9 @@ except ImportError:
 #: second time.
 GEMINI_ENDPOINT = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
-    "gemini-1.5-flash:generateContent"
+    + ((os.getenv("MONDAY_REMOTE_MODEL") or "gemini-2.5-flash")
+       if os.getenv("MONDAY_REMOTE_PROVIDER", "gemini").lower() == "gemini" else "gemini-2.5-flash")
+    + ":generateContent"
 )
 
 
@@ -52,16 +54,8 @@ def load_gemini_api_key() -> Optional[str]:
         if val and len(val.strip()) > 10:
             return val.strip()
 
-    # Search project directories for .env files
-    possible_env_files = [
-        Path(".env"),
-        Path("../.env"),
-        Path(__file__).resolve().parent.parent / ".env",
-        Path(__file__).resolve().parent.parent.parent / ".env",
-        Path("c:/Users/Siddhant/Desktop/PROJECT_MONDAY/.env"),
-        Path("c:/Users/Siddhant/Desktop/PROJECT_MONDAY/monday-site/.env"),
-        Path("c:/Users/Siddhant/Desktop/PROJECT_MONDAY/M.O.N.D.A.Y/.env"),
-    ]
+    # Never inherit a credential from a sibling checkout or an unrelated parent folder.
+    possible_env_files = [Path(__file__).resolve().parent.parent / ".env"]
 
     for env_path in possible_env_files:
         if env_path.exists():
@@ -194,11 +188,14 @@ class VisionAgent:
         """
         Sends Base64 screenshot payload and user prompt to real Multimodal Gemini Vision API endpoint.
         """
+        from core.providers import remote_allowed
+        if not remote_allowed("screen") or os.getenv("MONDAY_REMOTE_PROVIDER", "gemini").lower() != "gemini":
+            return None
         api_key = self.api_key or load_gemini_api_key()
         if not api_key:
             return None
 
-        # Call Gemini 1.5 Flash Vision REST API. The key goes in a header, not
+        # Call the configured Gemini Vision REST endpoint. The key goes in a header, not
         # in the query string: URLs are the part of a request that gets logged,
         # kept in proxy history and pasted into bug reports.
         url = GEMINI_ENDPOINT
@@ -249,7 +246,18 @@ class VisionAgent:
         window_metadata = self.get_active_window_metadata()
         win_title = str(window_metadata.get("title", ""))
 
-        # Step 1: Query Real Multimodal Gemini Vision API Endpoint
+        from core.pilot.assistant_tools import local_screen
+        from core.contracts import ModelAnswered
+        answer = local_screen(user_query, base64_img)
+        if answer:
+            model = os.environ["MONDAY_VISION_MODEL"]
+            log_action("analyze_screen_context", "local", 1, "success", self.name)
+            return AgentResult.ok(
+                answer, evidence=ModelAnswered(model=model, host="local"),
+                data={"vision_model_used": True, "model": model, "image_path": screen_path},
+            ).as_dict()
+
+        # Hosted image processing has a separate opt-in.
         api_response = self._query_multimodal_api(user_query, base64_img)
         if api_response:
             msg = f"✓ Screen Vision Analysis (Gemini Multimodal) for '{user_query}':\n  • Active Foreground Window: \"{win_title}\"\n  • Analysis: {api_response.strip()}"
@@ -258,7 +266,7 @@ class VisionAgent:
                 msg,
                 evidence=HttpResponse(
                     status=200,
-                    url="generativelanguage.googleapis.com/gemini-1.5-flash",
+                    url=GEMINI_ENDPOINT,
                 ),
                 data={
                     "query": user_query,
@@ -303,7 +311,7 @@ class VisionAgent:
 
         vision_desc = (
             f"I captured the screen but can't read what's on it — that needs a "
-            f"Gemini API key (GEMINI_API_KEY in .env). Here's what I can tell you "
+            f"local vision model (MONDAY_VISION_MODEL) or enabled Gemini screen sharing. Here's what I can tell you "
             f"about it:\n{detail}\n"
             f"  • Saved to: {screen_path}"
         )

@@ -15,7 +15,7 @@ import sys
 import re
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 from core.contracts import AgentResult, ProcessExit
 from core.sandbox import run_python_script
@@ -161,20 +161,7 @@ if __name__ == "__main__":
 
         else:
             safe_task = user_prompt.replace('"', '\\"')
-            # Try zero-shot LLM code synthesis if Gemini API is available
-            try:
-                from core.planner import TriModelCognitiveEngine
-                cog = TriModelCognitiveEngine()
-                prompt_code = f"Write executable Python 3 code with argparse CLI to perform: '{user_prompt}'. Output ONLY raw Python code with no markdown formatting."
-                llm_code = cog.generate_cognitive_response(prompt_code)
-                # str() matters: the response is a dict subclass, so a bare
-                # `"def " in llm_code` would test dict keys and never match.
-                if llm_code and "def " in str(llm_code):
-                    clean_code = re.sub(r'```python|```', '', str(llm_code)).strip()
-                    return utf_header + clean_code
-            except Exception:
-                pass
-
+            # Only fixed templates may run. Model-generated code belongs in chat.
             return utf_header + f"""import os, sys, platform, glob, shutil
 
 def {func_name}(query: str) -> None:
@@ -281,19 +268,6 @@ if __name__ == "__main__":
                     ).as_dict()
                 else:
                     error_context = proc.stderr.strip()
-                    if attempt < max_retries:
-                        print(f"🔧 CoderAgent Self-Healing: Attempt {attempt} failed ({error_context[:60]}). Generating LLM patch...")
-                        # Self-Healing Patch Generation
-                        try:
-                            from core.planner import TriModelCognitiveEngine
-                            cog = TriModelCognitiveEngine()
-                            patch_prompt = f"The following Python code failed with error:\n'{error_context}'\n\nCode:\n{script_code}\n\nFix the code and output ONLY valid Python code with no markdown."
-                            healed_code = cog.generate_cognitive_response(patch_prompt)
-                            if healed_code and "def " in healed_code:
-                                script_code = re.sub(r'```python|```', '', healed_code).strip()
-                        except Exception:
-                            pass
-
                     if temp_script.exists():
                         try: os.remove(temp_script)
                         except Exception: pass
@@ -316,29 +290,4 @@ if __name__ == "__main__":
         Universal File & OS Access: Autonomous traversal, search, move, and management
         of host filesystem resources (os, shutil, pathlib, psutil).
         """
-        p_lower = prompt.lower()
-        if "pdf" in p_lower and "move" in p_lower:
-            script_code = """import os, sys, shutil
-from pathlib import Path
-
-def process_pdfs():
-    home = Path.home()
-    desktop = home / "Desktop"
-    target_dir = home / "Documents" / "PDF_Archive"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    
-    moved = []
-    if desktop.exists():
-        for f in desktop.glob("*.pdf"):
-            if f.is_file():
-                dest = target_dir / f.name
-                shutil.move(str(f), str(dest))
-                moved.append(f.name)
-    print(f"[SUCCESS] Moved {len(moved)} PDF files to {target_dir}")
-
-if __name__ == '__main__':
-    process_pdfs()
-"""
-            return self.generate_and_execute_script(prompt)
-        else:
-            return self.generate_and_execute_script(prompt)
+        return self.generate_and_execute_script(prompt)
