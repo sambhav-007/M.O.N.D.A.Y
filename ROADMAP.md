@@ -17,6 +17,13 @@ understandable, and useful to contributors and users.
 
 ## Proposed next areas
 
+### Conversation and task execution
+
+The [intelligence upgrade plan](INTELLIGENCE_PLAN.md) covers answer quality,
+follow-up questions, source-backed research and multi-step desktop tasks.
+It includes a [local routing evaluation](reports/conversation_probe.md) and
+proposed release criteria.
+
 ### Reliability and packaging
 
 - Improve startup diagnostics and supported-environment guidance.

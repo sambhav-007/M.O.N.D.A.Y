@@ -19,7 +19,10 @@ from typing import Any, Deque, Dict, List, Optional
 #: How many prior messages stage 3 sees — six is three exchanges. Enough for
 #: "and tell mum too" and short enough that a 3B model's context is spent on the
 #: tool schema (~12 KB) rather than on last week's small talk.
-MAX_CONTEXT_MESSAGES = 6
+from core.sessions import LIMIT as MAX_CONTEXT_MESSAGES, Sessions, envelope, stopped
+from core.providers import cancelled, metric
+from core import dialogue, workflows, pilot
+from time import monotonic
 
 # Force Windows console stdout/stderr to UTF-8 with errors='replace'
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
@@ -186,7 +189,7 @@ def _prepend_notice(result: Dict[str, Any], notice: str) -> Dict[str, Any]:
     return result
 
 
-class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
+class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
     """Master Multi-Agent Orchestration Engine.
 
     What is left in this class is coordination: boot context, the multi-turn
@@ -207,6 +210,7 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
     """
 
     def __init__(self) -> None:
+        self.init_sessions()
         self.name = "MasterPlanner"
         self.self_model = SelfModel(self)
 
@@ -293,6 +297,11 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         print("🧠 Initializing Master Planner ML Pipelines...")
         self.classifier = get_trained_classifier()
         self.rl_bandit = EpsilonGreedyBandit(epsilon=0.05, seed=42)
+        from core.providers import switch
+        if switch("MONDAY_PREWARM") and switch("MONDAY_LLM", True):
+            import threading
+            threading.Thread(target=self.router.llm.choose, args=("Say ready.",),
+                             kwargs={"direct_answer": True}, daemon=True).start()
         print("✓ Master Planner Ready.")
 
     def system_boot_scan(self) -> Dict[str, Any]:
@@ -318,16 +327,8 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         desktop_files = [f.name for f in list(desktop.glob("*"))[:10]] if desktop.exists() else []
         document_files = [f.name for f in list(documents.glob("*"))[:10]] if documents.exists() else []
 
-        # Auto-detect geographical location context via ip-api.com
+        # The geolocation skill performs an explicit lookup when requested.
         geo_info = {}
-        try:
-            import urllib.request
-            import json
-            req = urllib.request.Request("http://ip-api.com/json/", headers={"User-Agent": "MONDAY-Boot/1.0"})
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                geo_info = json.loads(resp.read().decode("utf-8"))
-        except Exception:
-            pass
 
         boot_data = {
             "user": username,
@@ -349,7 +350,7 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         print(f"🖥️ Boot Context Scanned: User '{username}' | Location: {location_str} | RAM: {boot_data['memory_free_gb']}GB free | Files: {len(desktop_files)} Desktop, {len(document_files)} Docs.")
         return boot_data
 
-    def process_command(
+    def _process_command(
         self,
         command: str,
         user_approved: bool = False,
@@ -397,9 +398,22 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
                 "execution_result": result,
             }
 
+        # Pilot is an explicit desktop control surface, never a model tool.
+        state = self.conversation.pilot
+        if pilot.accepts(cmd, state) and not any(k in cmd.lower() for k in PROHIBITED_KEYWORDS):
+            if self.pending_clarification and cmd.lower() not in pilot._OFF:
+                return envelope(cmd, workflows.fail("Resolve the pending prompt before using Pilot."))
+            return pilot.handle(state, cmd, emit)
+
         # Step 0: Auto-Memory Extraction & Context Pre-fetching
-        self.memory_agent.auto_extract_and_remember(cmd)
-        context_memories = self.memory_agent.get_contextual_memories(cmd)
+        mode = self.conversation
+        if (not mode.private and not dialogue.text_request(cmd)
+                and not self.pending_clarification and not cmd.startswith("/")):
+            self.memory_agent.auto_extract_and_remember(cmd)
+        quick = bool(self.pending_clarification) or cmd.lower() in {
+            "battery", "health", "time", "date", "what time is it", "my ip"
+        }
+        context_memories = [] if mode.private or quick else self.memory_agent.get_contextual_memories(cmd)
         if client_context:
             context_memories.append({
                 "key": "client_context",
@@ -412,6 +426,22 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         if self.pending_clarification is not None:
             cmd_lower = cmd.lower().strip()
             pending = self.pending_clarification
+            if pending.get("step", "").startswith("workflow_"):
+                self.pending_clarification = None
+                return workflows.resume(self, pending, cmd, emit)
+            if pending.get("workflow"):
+                self.pending_clarification = None
+                if cmd_lower in {"yes", "send", "confirm"}:
+                    draft = mode.draft
+                    mode.draft = None
+                    if not draft or draft["draft_id"] != pending["draft_id"] or not all(
+                            d.valid() for d in draft["docs"]):
+                        return envelope(cmd, workflows.fail("The file or draft changed. Review a new draft."))
+                    return self._resolve_email_clarification(pending, cmd)
+                if cmd_lower in {"cancel", "no", "stop"}:
+                    return stopped(cmd)
+                edit = workflows.dispatch(self, cmd, emit)
+                return envelope(cmd, edit or workflows.fail("Delivery cancelled. Review the draft before sending."))
             is_gate = pending.get("step") in _APPROVAL_STEPS
 
             # A clear yes/no is an answer to the question that was asked, even
@@ -455,8 +485,19 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         # `_in_multi_step` stops a step from being split again. A step cannot be
         # compound (it was produced by splitting) but the guard is cheap and the
         # failure it prevents is unbounded recursion.
+        if dialogue.enabled() and not any(k in cmd.lower() for k in PROHIBITED_KEYWORDS):
+            result = workflows.dispatch(self, cmd, emit)
+            if result is not None:
+                result.setdefault("speech", to_speech(result["message"]))
+                if result.get("message"):
+                    self._remember_turn(cmd, result["message"])
+                return envelope(cmd, _prepend_notice(result, abandon_notice), "workflow")
+
         if not self._in_multi_step:
-            steps = split_compound(cmd)
+            steps = [cmd] if dialogue.text_request(cmd) else split_compound(cmd)
+            if len(steps) > 5:
+                return envelope(cmd, {"success": False, "error": "MULTI_STEP_OVER_BUDGET",
+                                      "message": "Please split this into at most five steps. Nothing ran."})
             if len(steps) > 1:
                 self._in_multi_step = True
                 try:
@@ -469,6 +510,14 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
                 finally:
                     self._in_multi_step = False
 
+                if self.pending_clarification and plan_result.get("error") == "MULTI_STEP_NEEDS_APPROVAL":
+                    rest = steps[len(plan_result["trace"]):]
+                    if rest:
+                        self.pending_clarification["remaining"] = rest
+                        plan_result["remaining"] = rest
+                        plan_result["pending_clarification"] = True
+                        plan_result["message"] = (plan_result["trace"][-1]["message"]
+                                                  + "\nAfter approval, continue with: " + " → ".join(rest))
                 self.memory_agent.auto_store_conversation_turn(
                     cmd, str(plan_result.get("message", ""))
                 )
@@ -544,6 +593,17 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         # component 2.5 could not learn. Credit `routed_arm` or it learns nothing.
         self.rl_bandit.update(routed_arm, 1.0 if tool_result.get("success", False) else -1.0)
 
+        if tool_result.get("success") and tool_result.get("summary"):
+            summary = str(tool_result["summary"])
+            if summary not in tool_result["message"]:
+                tool_result["message"] += "\n\n" + summary
+        if tool_result.get("generated"):
+            import re
+            topic = re.fullmatch(r"(?:explain|tell me about|teach me|what is) ([\w.+-]{2,40})[?.!]*", cmd, re.I)
+            if topic:
+                self.conversation.active_topic = topic[1]
+        if tool_result.get("paths"):
+            self.conversation.references = tool_result["paths"][:10]
         tool_result = _prepend_notice(tool_result, abandon_notice)
 
         # What to say out loud, decided once, here, for every surface. The UI
@@ -602,7 +662,7 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
     #: `history` listing or a web-search result can be thousands of characters,
     #: and spending a 3B model's context on the *text of an answer it already
     #: gave* crowds out the tool schema, which is the part it needs.
-    MAX_CONTEXT_REPLY_CHARS = 300
+    MAX_CONTEXT_REPLY_CHARS = 4000
 
     def _remember_turn(self, command: str, reply: str) -> None:
         """Adds one exchange to the short-term context stage 3 sees."""
@@ -727,6 +787,13 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         diagnosed without re-running it — the chain gave no way to tell *why*
         something fell through.
         """
+        if dialogue.text_request(command) and self.router.llm:
+            reason = getattr(self.router.llm, "unavailable_reason", "")
+            if reason or command.lower().startswith("/cloud "):
+                hint = ("Hosted answers require explicit setup and a working provider."
+                        if command.lower().startswith("/cloud ") else
+                        f"Local answers are unavailable ({reason}). Check Ollama and MONDAY_LLM.")
+                return AgentResult.failed(hint + " Desktop commands still work.", error="MODEL_UNAVAILABLE").as_dict()
         return AgentResult.failed(
             f"I'm not sure how to do that yet: \"{command}\".\n"
             f"  Type /help to see what I can do.",
@@ -862,7 +929,7 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
                 "routing_reason": decision.reason,
                 # The tick-mark stripping in `core/speech.py` would otherwise
                 # read the 💭 out as decoration; the answer is already short.
-                "speech": decision.answer,
+                "speech": to_speech(decision.answer.split("```")[0]) or "The full answer is on screen.",
             },
         ).as_dict()
 
@@ -918,8 +985,10 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         emit = _event_sink(emit)
         decision = self.router.route(
             command, intent=intent, confidence=confidence, emit=emit,
-            history=list(self.recent_turns), memories=memories,
+            history=self.conversation.history(command), memories=memories,
         )
+        if cancelled():
+            return stopped(command)["execution_result"]
         self.last_routing_decision = decision
         emit("routing", decision.as_dict())
 
@@ -928,6 +997,8 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
             # generated text with `ModelAnswered` evidence — never as work done.
             if decision.stage in ("llm_answer", "remote_answer") and decision.answer:
                 return self._answer_from_model(decision)
+            if decision.stage == "clarify":
+                return AgentResult.failed(decision.reason, error="NEEDS_INPUT").as_dict()
             return self._answer_unrouted(command, intent, decision)
 
         # A guess may answer, but it may not act. Stage 3 selected this skill
@@ -942,6 +1013,10 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         # So a stage-3 selection of a skill that does anything but read is
         # proposed rather than performed. Patterns are exact and are unaffected.
         if decision.stage == "llm" and not decision.skill.read_only:
+            if decision.skill.required:
+                error = decision.skill.input_error(decision.slots, command)
+                if error:
+                    return AgentResult.failed(error, error="NEEDS_INPUT").as_dict()
             return self._propose_llm_skill(command, decision)
 
         # `_command` carries the original text alongside the captured slots.
@@ -950,7 +1025,12 @@ class MasterPlanner(EmailMixin, ContactMixin, Tier2Mixin):
         # be reimplemented (handoff.md §9.2), and the email and WhatsApp
         # parsers, which are the best-tested code in the repo. Underscored so it
         # can never collide with a slot name.
+        from core.providers import switch
+        if not decision.skill.offline and not switch("MONDAY_WEB", True):
+            return AgentResult.failed("Online skills are disabled.", error="WEB_OFF").as_dict()
+        start = monotonic()
         result = decision.skill.handler(_command=command, **decision.slots)
+        metric("tool_ms", round((monotonic() - start) * 1000))
         if isinstance(result, dict):
             result.setdefault("routed_by", decision.stage)
             result.setdefault("skill", decision.skill.name)

@@ -93,6 +93,26 @@ class Skill:
     #: Patterns are exact, so a pattern match runs regardless of this flag. It
     #: only ever qualifies a guess.
     read_only: bool = False
+    required: tuple[str, ...] = ()
+    output_type: str = "result"
+    verification: str = "evidence"
+
+    @property
+    def permissions(self):
+        return {"changes_state": not self.read_only, "requires_network": not self.offline,
+                "approval": self.tier == 2 or self.name == "send_email"}
+
+    def input_error(self, arguments, command):
+        for field_name in self.required:
+            if not str(arguments.get(field_name, "")).strip():
+                return f"Which {field_name} should I use?"
+        if self.name == "set_volume" and not 0 <= arguments.get("level", -1) <= 100:
+            return "Choose a volume between 0 and 100."
+        for key in ("path", "folder", "recipient", "email", "target", "process"):
+            value = arguments.get(key)
+            if value and str(value).casefold() not in command.casefold():
+                return f"Please specify the exact {key}."
+        return ""
 
     @property
     def slots(self) -> Dict[str, str]:

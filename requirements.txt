@@ -31,6 +31,8 @@ seaborn>=0.13.0
 rich>=13.7.0          # Pretty console output for demo runs & interactive CLI
 
 # ── Real Desktop & OS Automation ────────────────────────────────────────────
+ollama>=0.5.0          # Local conversation and optional Pilot guidance
+uiautomation>=2.0.20,<3 ; sys_platform == "win32"
 pillow>=10.2.0        # Screenshots & vision element processing
 psutil>=5.9.0         # OS process & hardware health monitoring
 pyautogui>=0.9.54     # Cross-platform mouse & keyboard automation

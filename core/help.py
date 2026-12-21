@@ -71,9 +71,35 @@ Supported now
     are listed separately so a missing dependency is never mistaken for a working
     feature.
 
+Pilot · Windows AI cursor
+   pilot mode               show the cursor for five minutes
+   open Calculator and add 12 and 30
+   open Notepad and type Hello   requires a blank tab
+   show controls in Notepad · point at #2 · click #2
+   guide find the search box   suggest a control locally
+   click number two         use a spoken control number
+   pilot off                exit (move mouse or Esc twice to stop)
+
+Conversation
+   /models                  check local and hosted model status
+   /brief                   today's calendar and reminders
+   /brief online in Delhi   include weather and news
+   remind me to call Sam in 20 minutes
+   set brightness to 60 percent
+   /ask <question>          local explanations, edits and code
+   /web <topic>             check public sources online
+   /new                     reset the current conversation
+   /private on or off       pause or resume automatic memory
+   /memories                inspect saved preferences and facts
+   /forget <exact key>      remove a saved fact
+   /stop                    interrupt an active response
+   summarize the second file   follow up on a file search
+   find my newest PDF in Downloads and draft an email to Alex
+
 Optional / setup required
+  • Local answers need Ollama. /cloud needs MONDAY_REMOTE_LLM=on.
   • Email sending needs setup: SMTP_USER / SMTP_PASSWORD in .env.
-  • Screen vision needs setup: a Gemini API key.
+  • Screen vision needs MONDAY_VISION_MODEL or opt-in Gemini screen sharing.
   • A less robotic voice needs setup: MONDAY_PIPER_VOICE set to a .onnx file.
   • MONDAY_TTS=off silences the backend entirely.
 
@@ -167,14 +193,14 @@ Optional / setup required
 🧩  IF A LOCAL MODEL IS RUNNING (optional)
    Anything I don't recognise goes to a local LLM, which either
    picks one of the commands above or just answers. It runs on
-   this machine — nothing you type is sent anywhere. Replies it
+   this machine. Online skills may send queries. Replies it
    writes are marked 💭, because a generated answer is not a
    checked one. Off entirely with MONDAY_LLM=off.
 
 ⚙️  OPTIONAL / SETUP REQUIRED
    Sending email needs SMTP_USER / SMTP_PASSWORD in .env
    (for Gmail, an App Password).
-   Screen vision needs a Gemini API key.
+   Screen vision uses a local vision model or opt-in Gemini screen sharing.
    A less robotic voice needs Piper: point MONDAY_PIPER_VOICE
    at a .onnx voice file. Without it I speak through Windows
    SAPI5 — offline either way, just plainer. MONDAY_TTS=off

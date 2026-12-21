@@ -23,9 +23,7 @@ from core.security import evaluate_action_permission, log_action
 
 import os
 import re
-import difflib
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 
 def scan_outlook_com_contacts(q_clean: str) -> List[Dict[str, str]]:
@@ -349,11 +347,14 @@ class CommunicationAgent:
     def __init__(self) -> None:
         self.name = "CommunicationAgent"
 
-    def draft_email(self, to_email: str, subject: str, body: str) -> Dict[str, Any]:
+    def draft_email(self, to_email: str, subject: str, body: str, *, local_only: bool = False) -> Dict[str, Any]:
         """
         Creates an email draft (Tier 1 autonomous action — drafting is reversible).
         """
-        draft_id = f"email_draft_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        from uuid import uuid4
+        from core.providers import request_state, switch
+        from core.contracts import FileWritten
+        draft_id = "email_draft_" + uuid4().hex
         draft_file = STAGING_DIR / f"{draft_id}.json"
 
         draft_content = {
@@ -376,6 +377,18 @@ class CommunicationAgent:
             local_saved = True
         except Exception:
             pass
+
+        state = request_state.get()
+        if local_only or (state and state.private) or not switch("MONDAY_GMAIL_DRAFTS"):
+            if not local_saved:
+                return AgentResult.failed("Could not save the local draft.", error="DRAFT_FAILED").as_dict()
+            log_action("draft_email", draft_id, 1, "success", self.name)
+            return AgentResult.ok(
+                "Draft saved locally. Nothing sent.",
+                evidence=FileWritten(path=str(draft_file), bytes_written=draft_file.stat().st_size),
+                data=dict(draft_id=draft_id, local_draft_saved=True, file_path=str(draft_file),
+                          to=to_email, subject=subject),
+            ).as_dict()
 
         # Execute Live Google Gmail v1 API Draft Creation
         gmail_res = create_google_gmail_draft(to_email, subject, body)

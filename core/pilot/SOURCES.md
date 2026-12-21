@@ -1,0 +1,16 @@
+# OpenUltron integration
+
+MONDAY adapts code from [OpenUltron at 86bf7b6](https://github.com/codeWithNitish01/OpenUltron/tree/86bf7b6afbaef9d72c3f4f386b1641b72f919f28/src/ultron), Copyright 2026 Nitish. The source license and upstream attribution are included in [LICENSE](LICENSE) and [NOTICE](NOTICE). Keep them with redistributed copies. The upstream notice covers additional assets and models that this integration does not ship.
+
+| OpenUltron path under `src/ultron` | MONDAY files and changes |
+|---|---|
+| `cursor_render.py` and `pilot_pill.py` | [Cursor](cursor_render.py) and [status](pilot_pill.py) with MONDAY colors, font fallbacks and bounded status text |
+| `pilot_cursor.py` | [Two native overlays](pilot_cursor.py) with Win32 handle declarations, idle following and timed hiding |
+| `server/desktop_control.py` | [Window discovery, UI Automation, gliding, navigation and Unicode typing](desktop_control.py) with input checks, narrowed process matching, fresh target reads and masked typing feedback |
+| `server/pilot_mode.py` | [Command grammar and emergency stop](commands.py) adapted to session-bound requests and mouse takeover |
+| `server/assistant_tools.py` | [Time parsing, briefs, display controls and local vision](assistant_tools.py) integrated with MONDAY timers, calendar, public data and provider settings. The ordered-word echo check is ported to JavaScript in [the console](../../ui/index.html). |
+| `server/cloud_router.py` | [OpenAI-compatible streamed text](cloud_router.py) with fixed endpoints, explicit provider choice and cancellation |
+
+[The coordinator](__init__.py) and [Windows backend](windows.py) connect these components to MONDAY's planner. The coordinator limits execution to explicit controls, supported Calculator jobs and text entry. A model can suggest a control to point at. It cannot click through an arbitrary generated plan. Existing MONDAY services handle speech, search, memory, contacts, email and permissions.
+
+The upstream server, installer, voice identification models, avatar assets, remote messaging bridges and unattended site automation are outside this port.

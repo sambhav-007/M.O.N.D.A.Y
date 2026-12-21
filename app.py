@@ -8,7 +8,7 @@ the 3D WebGL Living Entity connected live to the Master Planner engine.
 from __future__ import annotations
 
 import argparse
-import io
+import socket
 import os
 import sys
 import time
@@ -37,18 +37,25 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
-def free_port_if_occupied(port: int = 8000) -> None:
-    """Kills any stale process holding the target port to prevent WinError 10048."""
+def reserve_local_port(host: str, port: int) -> socket.socket:
+    """Hold the socket until Uvicorn takes it so the UI connects to our own process."""
+    import errno
+    if host not in {"localhost", "127.0.0.1"}:
+        raise ValueError("Desktop mode requires localhost or 127.0.0.1.")
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        import psutil
-        for c in psutil.net_connections():
-            if c.laddr and c.laddr.port == port and c.pid and c.pid != os.getpid():
-                try:
-                    psutil.Process(c.pid).kill()
-                except Exception:
-                    pass
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            listener.bind((host, port))
+        except OSError as exc:
+            if exc.errno not in {errno.EADDRINUSE, errno.EACCES, 10048, 10013} or not port:
+                raise
+            listener.bind((host, 0))
+        return listener
     except Exception:
-        pass
+        listener.close()
+        raise
 
 
 # Set by the server thread when it dies, so main() can report the real cause
@@ -56,22 +63,22 @@ def free_port_if_occupied(port: int = 8000) -> None:
 SERVER_STARTUP_ERROR: Optional[BaseException] = None
 
 
-def start_fastapi_server(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Runs uvicorn FastAPI server in background thread after clearing port bindings."""
+def start_fastapi_server(listener: socket.socket) -> None:
+    """Serve on the reserved socket without disturbing other applications."""
     global SERVER_STARTUP_ERROR
     try:
-        free_port_if_occupied(port)
         from api.main import app
-        uvicorn.run(app, host=host, port=port, log_level="error")
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+        server.run(sockets=[listener])
     except BaseException as ex:  # noqa: BLE001 - must not vanish into the thread
         SERVER_STARTUP_ERROR = ex
+        listener.close()
         raise
 
 
 def launch_native_tkinter_gui(app_url: str) -> None:
     """Fallback Native Tkinter Desktop Application Window."""
     import tkinter as tk
-    from tkinter import ttk
     import json
     import urllib.request
 
@@ -144,6 +151,9 @@ def launch_native_tkinter_gui(app_url: str) -> None:
     cmd_entry = tk.Entry(input_frame, bg="#060608", fg="#ffd700", font=("Consolas", 12), insertbackground="#ffd700")
     cmd_entry.pack(side="left", fill="x", expand=True, padx=10)
 
+    import http.cookiejar
+    client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
     def run_cmd():
         cmd = cmd_entry.get().strip()
         if not cmd:
@@ -154,18 +164,18 @@ def launch_native_tkinter_gui(app_url: str) -> None:
         def query_api():
             try:
                 req = urllib.request.Request(
-                    "http://127.0.0.1:8000/agent/execute",
+                    app_url.removesuffix("/app") + "/agent/execute",
                     data=json.dumps({"command": cmd}).encode("utf-8"),
                     headers={"Content-Type": "application/json"}
                 )
-                with urllib.request.urlopen(req) as resp:
+                with client.open(req) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     ic = data.get("intent_classification", {})
                     exec_res = data.get("execution_result", {})
                     msg = f"  Intent: {ic.get('predicted_intent')} ({ic.get('confidence')*100:.1f}%)\n  Result: {exec_res.get('message')}\n"
                     root.after(0, lambda: log_text.insert("end", msg))
             except Exception as ex:
-                root.after(0, lambda: log_text.insert("end", f"  Error: {ex}\n"))
+                root.after(0, lambda error=str(ex): log_text.insert("end", f"  Error: {error}\n"))
 
         threading.Thread(target=query_api, daemon=True).start()
 
@@ -236,6 +246,11 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8000, help="Port number")
     ap.add_argument("--test", action="store_true", help="Non-blocking test mode")
     args = ap.parse_args()
+    try:
+        listener = reserve_local_port(args.host, args.port)
+    except (ValueError, OSError, OverflowError) as exc:
+        ap.error(str(exc))
+    args.port = listener.getsockname()[1]
 
     print("=" * 65)
     print("      M.O.N.D.A.Y. — NATIVE DESKTOP GUI APPLICATION")
@@ -245,7 +260,7 @@ def main() -> None:
     # Start FastAPI server thread
     server_thread = threading.Thread(
         target=start_fastapi_server,
-        args=(args.host, args.port),
+        args=(listener,),
         daemon=True
     )
     server_thread.start()
@@ -299,7 +314,7 @@ def main() -> None:
         import webview
         print("🖥️  Launching Frameless Native WebGL Desktop App Window via PyWebView...")
         api_bridge = DesktopWindowApi()
-        w = webview.create_window(
+        webview.create_window(
             title="M.O.N.D.A.Y. — Living 3D AI Entity Assistant",
             url=app_url,
             width=1280,

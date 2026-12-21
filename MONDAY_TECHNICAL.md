@@ -353,6 +353,8 @@ values in closed form. See [Status & Known Limitations](#status--known-limitatio
 
 ## Status & Known Limitations
 
+**December 2026 update.** See [conversation and Pilot](reports/intelligence_upgrade.md) for the current routing, provider permissions, session boundaries, automation scope and test coverage. It supersedes the older descriptions of those features below.
+
 This status summary distinguishes working features from inactive or unsupported
 ones.
 

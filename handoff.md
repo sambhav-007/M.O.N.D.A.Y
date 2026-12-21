@@ -1,11 +1,15 @@
 # M.O.N.D.A.Y — Session Handoff
 
-_Last updated: 2026-08-18. Machine: Windows 11 Home, user `sambh`._
+_Last updated: 2026-12-21. Machine: Windows 11 Home, user `sambh`._
 
 > **Read this first.** `MONDAY_TECHNICAL.md` § *Status & Known Limitations* is the
 > authoritative statement of what works and what does not. This file is a running
 > log and parts of it age badly — several items below are struck through because
 > they turned out to be stale or simply wrong.
+
+## December 2026 · Conversation and Windows Pilot
+
+Start with [runtime setup and verification](reports/intelligence_upgrade.md). The [plan](INTELLIGENCE_PLAN.md) records the previous baseline and target outcomes. The optional [OpenUltron port](core/pilot/SOURCES.md) runs inside MONDAY. No separate Ultron service is required. Use the isolated Windows smoke test before testing real input on a spare desktop.
 
 ## 0. Changes 2026-08-07 → 08
 
