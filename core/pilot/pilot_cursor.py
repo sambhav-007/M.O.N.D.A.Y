@@ -1,5 +1,5 @@
 # Adapted from OpenUltron, Copyright 2026 Nitish. Apache-2.0. See LICENSE and NOTICE.
-# M.O.N.D.A.Y. changes: idle follow mode, timed visibility, Win32 handle checks and status capsule.
+# M.O.N.D.A.Y. changes: idle follow mode, timed visibility, Win32 handle checks and transparent Presence entity.
 """Pilot's floating AI cursor on screen (Windows): a small click-through, always-on-top
 layered window that follows desktop_control.CURSOR and draws it with cursor_render.
 
@@ -21,7 +21,7 @@ import time
 import numpy as np
 from PIL import Image
 
-from . import cursor_render as cr, pilot_pill, desktop_control as dc
+from . import cursor_render as cr, pilot_entity, desktop_control as dc
 
 logger = logging.getLogger(__name__)
 
@@ -58,44 +58,47 @@ class _Blend(ctypes.Structure):
 
 _lock = threading.Lock()
 _until = 0.0
-_since = 0.0
-_pill = None
+_entity = None
 running = False
+_owner = None
 
 
-def show(seconds=300):
-    global _thread, _until, _pill, _since
+def show(seconds=300, *, state=None):
+    global _thread, _until, _entity, _owner
     with _lock:
-        if _until < time.monotonic():
-            _since = time.monotonic()
+        _owner = state
         _until = time.monotonic() + seconds
         if _thread is None or not _thread.is_alive():
             _thread = threading.Thread(target=_run, daemon=True, name="monday-cursor")
             _thread.start()
-        if _pill is None or not _pill.is_alive():
-            _pill = threading.Thread(target=_run, args=(True,), daemon=True, name="monday-pilot-status")
-            _pill.start()
+        if _entity is None or not _entity.is_alive():
+            _entity = threading.Thread(target=_run, args=(True,), daemon=True, name="monday-pilot-entity")
+            _entity.start()
 
 
-def hide():
-    global _until
-    _until = 0.0
+def hide(*, state=None):
+    global _until, _owner
+    with _lock:
+        if state is not None and state is not _owner:
+            return
+        _until = 0.0
+        _owner = None
 
 
 def _visible():
-    return not dc.CURSOR["hidden"] and (running or time.monotonic() < _until)
+    owner = _owner
+    active = owner.active if owner is not None else time.monotonic() < _until
+    return not dc.CURSOR["hidden"] and (running or active)
 
 
-def _run(pill=False) -> None:
+def _run(entity=False) -> None:
     try:
-        _loop(pill)
+        _loop(entity)
     except Exception:  # never take the server down for a drawing problem
         logger.warning("Pilot cursor stopped", exc_info=True)
 
 
-def _loop(pill) -> None:  # noqa: PLR0915
-
-
+def _loop(entity) -> None:  # noqa: PLR0915
     u32 = ctypes.WinDLL("user32", use_last_error=True)
     g32 = ctypes.WinDLL("gdi32", use_last_error=True)
     # GDI handles are pointer-sized, even when the DIB is only a few pixels.
@@ -115,13 +118,13 @@ def _loop(pill) -> None:  # noqa: PLR0915
     hwnd = u32.CreateWindowExW(
         ex, "STATIC", None, 0x80000000, 0, 0, 1, 1, None, None, None, None
     )
+    if not hwnd:
+        raise ctypes.WinError()
     k = (u32.GetDpiForWindow(hwnd) or 96) / 96
-    dims = (pilot_pill.W, pilot_pill.H) if pill else BOX
+    dims = (pilot_entity.W, pilot_entity.H) if entity else BOX
     bw, bh = round(dims[0] * k), round(dims[1] * k)
     tx, ty = TIP[0] * k, TIP[1] * k
 
-    if not hwnd:
-        raise ctypes.WinError()
     u32.GetDC.restype = w.HDC
     g32.CreateCompatibleDC.restype = w.HDC
     screen = u32.GetDC(None)
@@ -151,36 +154,39 @@ def _loop(pill) -> None:  # noqa: PLR0915
             time.sleep(0.05)
             continue
 
-        c, now = dc.CURSOR, time.time()
-        if not running:
-            pt = w.POINT()
-            u32.GetCursorPos(ctypes.byref(pt))
-            c.update(x=pt.x, y=pt.y)
-            if now >= c["linger"]:
-                c.update(state="idle", verb="M", label="PILOT", step=0, typed="", target=None)
-        x, y = c["x"], c["y"]
-        if not trail or trail[-1] != (x, y):
-            trail.append((x, y))
-        elif len(trail) > 1:
-            trail.popleft()  # still: the trail shrinks away
-        ripple = (now - c["click_t"]) / 0.45
-        ripple = ripple if 0 <= ripple <= 1 else -1.0
-        state = c["state"]
-        if state == "click" and ripple < 0:
-            state = "idle"
-        target = c["target"]
-        lock = min(1.0, (now - c["target_t"]) / 0.25) if target else 0.0
-
-        ox, oy = x - tx, y - ty  # the window's top-left on screen
-        if pill:
-            ox, oy = (u32.GetSystemMetrics(0) - bw) // 2, 16 * k
-            status = ("ready" if state == "idle" else state if state in ("done", "stopped", "error")
-                      else f"{c['verb']} {c['label']}")
-            img = pilot_pill.render(status, c["step"], time.monotonic()-_since, int(now*14), k).convert("RGBA")
-            pix = np.array(img)
-            pix[np.all(pix[..., :3] == pilot_pill.KEY, axis=2), 3] = 0
-            img = Image.fromarray(pix)
+        if entity:
+            ox, oy = (u32.GetSystemMetrics(0) - bw) // 2, 4 * k
+            owner = _owner
+            status = owner.status() if owner is not None else "Ready"
+            step = 0
+            if running:
+                c = dc.CURSOR
+                status = f"Working · {c['verb']} {c['label']}".strip()
+                step = c["step"]
+            img = pilot_entity.render(status, step, time.monotonic(), k,
+                                      owner.entity_frame if owner is not None else None)
         else:
+            c, now = dc.CURSOR, time.time()
+            if not running:
+                pt = w.POINT()
+                u32.GetCursorPos(ctypes.byref(pt))
+                c.update(x=pt.x, y=pt.y)
+                if now >= c["linger"]:
+                    c.update(state="idle", verb="M", label="PILOT", step=0, typed="", target=None)
+            x, y = c["x"], c["y"]
+            if not trail or trail[-1] != (x, y):
+                trail.append((x, y))
+            elif len(trail) > 1:
+                trail.popleft()  # still: the trail shrinks away
+            ripple = (now - c["click_t"]) / 0.45
+            ripple = ripple if 0 <= ripple <= 1 else -1.0
+            state = c["state"]
+            if state == "click" and ripple < 0:
+                state = "idle"
+            target = c["target"]
+            lock = min(1.0, (now - c["target_t"]) / 0.25) if target else 0.0
+
+            ox, oy = x - tx, y - ty  # the window's top-left on screen
             img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
             cr.draw_overlay(
                 img,
@@ -221,5 +227,8 @@ def _loop(pill) -> None:  # noqa: PLR0915
         if not shown:
             u32.ShowWindow(hwnd, 8)  # SW_SHOWNA: show without taking focus
             shown = True
-        moving = state in ("flying", "click", "thinking") or len(trail) > 1
-        time.sleep(1 / 14 if pill else (1 / 60 if moving else 1 / 24))
+        if entity:
+            time.sleep(1 / pilot_entity.FPS)
+        else:
+            moving = state in ("flying", "click", "thinking") or len(trail) > 1
+            time.sleep(1 / 60 if moving else 1 / 24)

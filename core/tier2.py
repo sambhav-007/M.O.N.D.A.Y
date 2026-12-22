@@ -90,7 +90,7 @@ class Tier2Mixin:
         agent: str = "computer",
         step_count: int = 1,
         detail_lines: Optional[List[str]] = None,
-        question: str = "Approve? Reply 'yes' to proceed, or 'no' to cancel.",
+        question: str = "Do you wish to continue? Reply 'yes' to proceed, or 'no' to cancel.",
     ) -> Dict[str, Any]:
         """
         Blocks an irreversible action and asks the user first.
@@ -112,8 +112,9 @@ class Tier2Mixin:
                 "message": f"Refusing to gate an unregistered action '{executor}'.",
             }
 
+        # Classify the registered action, even if its display label includes a control number.
         perm = evaluate_action_permission(
-            action_name,
+            executor,
             target,
             task_type=task_type,
             agent=agent,
@@ -133,7 +134,9 @@ class Tier2Mixin:
             "original_command": original_command,
         }
 
-        log_action(action_name, target, 2, "awaiting_approval", "planner",
+        # Window and tab titles belong in the prompt, not the persistent audit log.
+        audit_target = action_name if executor == "pilot_click" else target
+        log_action(executor, audit_target, 2, "awaiting_approval", "planner",
                    {"predicted_eta_seconds": eta})
 
         details = "\n".join(f"  {line}" for line in (detail_lines or []))
@@ -153,7 +156,7 @@ class Tier2Mixin:
             ),
             # The voice gets the decision, not the form. Reading out the action
             # name, target, ETA and instructions took longer than the action.
-            "speech": f"{action_name.replace('_', ' ')} to {target}. Shall I?",
+            "speech": f"{action_name.replace('_', ' ')} to {target}. Do you wish to continue?",
         }
 
     def _resolve_tier2_approval(
@@ -163,6 +166,13 @@ class Tier2Mixin:
         action_name = clarification.get("action_name", "unknown_action")
         target = clarification.get("target", "")
         verdict = parse_confirmation(user_response)
+        pilot_click = clarification.get("executor") == "pilot_click"
+        if pilot_click and verdict == "yes":
+            # A sentence beginning with "yes" can also contain a correction.
+            answer = " ".join(user_response.lower().strip(" .!?").replace(",", " ").split())
+            if answer not in {"yes", "yes please", "yes continue", "yes proceed", "confirm",
+                              "approve", "proceed", "go ahead", "do it", "yeah", "yep"}:
+                verdict = "unclear"
 
         if verdict == "yes":
             executor = self._tier2_executors.get(clarification.get("executor", ""))
@@ -177,7 +187,8 @@ class Tier2Mixin:
                 result.setdefault("approved_by_user", True)
                 result.setdefault("risk_tier", 2)
         elif verdict == "no":
-            log_action(action_name, target, 2, "cancelled_by_user", "planner")
+            log_action(clarification.get("executor", action_name), action_name if pilot_click else target,
+                       2, "cancelled_by_user", "planner")
             result = {
                 "success": True,
                 "executed": False,
@@ -200,6 +211,14 @@ class Tier2Mixin:
                 ),
             }
 
+        result.setdefault("target", target)
+        result.setdefault("action_name", action_name)
+        if pilot_click:
+            result["skill"] = "pilot"
+            if verdict != "unclear":
+                self.conversation.pilot.question = ""
+            else:
+                result["speech"] = f"{action_name}, {target}. Do you wish to continue?"
         return {
             "user_command": user_response,
             "clarification_resumed": True,

@@ -95,3 +95,17 @@ def to_speech(message: str, data: Optional[Dict[str, Any]] = None) -> str:
     if len(spoken) < len(cleaned) and not spoken.endswith((".", "!", "?")):
         spoken += "."
     return spoken
+
+
+def first_spoken_sentence(prefix: str) -> str:
+    """Offer a complete plain sentence while a longer local answer is streaming."""
+    if re.search(r"[`#|*<>\[\]{}]|https?://|www\.", prefix):
+        return ""
+    parts = _SENTENCE.split(prefix, maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        return ""
+    sentence = parts[0].strip()
+    if (not 20 <= len(sentence) < MAX_SPEECH_CHARS or
+            re.search(r"\b(?:[A-Za-z]|Mr|Mrs|Dr|Ms|e\.g|i\.e)\.$", sentence)):
+        return ""
+    return to_speech(sentence)

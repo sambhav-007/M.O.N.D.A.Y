@@ -72,12 +72,12 @@ Supported now
     feature.
 
 Pilot · Windows AI cursor
-   pilot mode               show the cursor for five minutes
+   pilot mode or /pilot on  show the cursor and listen without a wake word
    open Calculator and add 12 and 30
    open Notepad and type Hello   requires a blank tab
    show controls in Notepad · point at #2 · click #2
    guide find the search box   suggest a control locally
-   click number two         use a spoken control number
+   click number two         confirm sensitive clicks with yes or no
    pilot off                exit (move mouse or Esc twice to stop)
 
 Conversation

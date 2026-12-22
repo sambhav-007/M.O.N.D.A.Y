@@ -32,7 +32,7 @@ if sys.stderr and hasattr(sys.stderr, "reconfigure"):
 
 import warnings
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Literal
 
 # Allow imports from parent directory
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -119,8 +119,19 @@ def _require_local(request):
         if request.client.host not in local or request.url.hostname not in local:
             raise HTTPException(403, "Desktop commands require a loopback connection.")
     origin = request.headers.get("origin")
-    if origin and (urlsplit(origin).hostname not in local or origin != str(request.base_url).rstrip("/")):
-        raise HTTPException(403, "Use the local MONDAY console for desktop commands.")
+    if not origin:
+        return
+    denied = HTTPException(403, "Use the local MONDAY console for desktop commands.")
+    try:
+        if urlsplit(origin).hostname not in local:
+            raise denied
+    except ValueError:
+        raise denied from None
+    base = request.base_url
+    if base.scheme in {"ws", "wss"}:
+        base = base.replace(scheme="https" if base.scheme == "wss" else "http")
+    if origin != str(base).rstrip("/"):
+        raise denied
 
 
 def _session(request: Request, response: Response):
@@ -273,7 +284,7 @@ def stream_command(req: ExecuteRequest, request: Request) -> StreamingResponse:
     |---|---|
     | `classified` | component 2.1 has named an intent |
     | `consulting_model` | stage 3 is being asked — the only slow step |
-    | `token` | a fragment of a model-written answer |
+    | `token` | a fragment of a model-written answer and optional first spoken sentence |
     | `heartbeat` | nothing has happened for a while; the connection is alive |
     | `result` | the final payload, identical to `/agent/execute`'s |
     | `error` | the pipeline raised; the message says what |
@@ -311,6 +322,10 @@ def stream_command(req: ExecuteRequest, request: Request) -> StreamingResponse:
     worker.start()
 
     def frames():
+        from core import dialogue
+        from core.speech import MAX_SPEECH_CHARS, first_spoken_sentence
+
+        prefix = None
         deadline = time.time() + _STREAM_TIMEOUT_SECONDS
         while True:
             if time.time() > deadline:
@@ -327,6 +342,17 @@ def stream_command(req: ExecuteRequest, request: Request) -> StreamingResponse:
             if item is _DONE:
                 return
             kind, payload = item
+            if kind == "consulting_model" and dialogue.text_request(req.command):
+                prefix = ""
+            elif kind == "consulting_remote":
+                prefix = None
+            elif kind == "token" and prefix is not None:
+                prefix += payload.get("text", "")
+                sentence = first_spoken_sentence(prefix)
+                if sentence:
+                    payload = {**payload, "speech": sentence}
+                if sentence or len(prefix) >= MAX_SPEECH_CHARS:
+                    prefix = None
             yield _sse(kind, payload if isinstance(payload, dict) else {"value": payload})
 
     response = StreamingResponse(
@@ -342,6 +368,127 @@ def stream_command(req: ExecuteRequest, request: Request) -> StreamingResponse:
         response.headers["set-cookie"] = cookie.headers["set-cookie"]
     return response
 
+
+
+class PilotConsole(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=100)
+    pilot_session: str = Field(min_length=32, max_length=32)
+
+
+class PilotStatusRequest(PilotConsole):
+    microphone: Literal["starting", "listening", "hearing", "speaking", "off", "error", "closed"]
+
+
+@app.post("/agent/pilot/status")
+def pilot_status(body: PilotStatusRequest, request: Request, response: Response):
+    session = _session(request, response) + body.conversation_id
+    return {"active": get_planner().pilot_status(session, body.pilot_session, body.microphone)}
+
+
+@app.websocket("/agent/pilot/entity")
+async def pilot_entity(websocket: WebSocket):
+    """Pull only the small RGBA view of the Three.js scene from the owning console."""
+    from core.pilot.pilot_entity import FRAME_SIZE, FPS
+
+    try:
+        _require_local(websocket)
+        cookie = websocket.cookies.get("monday_session", "")
+        if len(cookie) != 64:
+            raise HTTPException(403)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+    try:
+        message = await asyncio.wait_for(websocket.receive(), timeout=5)
+        hello = PilotConsole(**json.loads(message.get("text", "")))
+        session = get_planner().pilot_console(cookie + hello.conversation_id, hello.pilot_session)
+        if session is None:
+            await websocket.close(code=1008)
+            return
+        state = session.pilot
+        # One outstanding frame at most. The microphone heartbeat owns expiry.
+        while state.active and state.token == hello.pilot_session:
+            start = time.monotonic()
+            await websocket.send_text(str(FRAME_SIZE))
+            message = await asyncio.wait_for(websocket.receive(), timeout=5)
+            if message["type"] == "websocket.disconnect":
+                return
+            pixels = message.get("bytes")
+            if not pixels or len(pixels) != FRAME_SIZE * FRAME_SIZE * 4:
+                await websocket.close(code=1003)
+                return
+            if state.active and state.token == hello.pilot_session:
+                state.entity_frame = (time.monotonic(), pixels)
+            await asyncio.sleep(max(0, 1 / FPS - (time.monotonic() - start)))
+        await websocket.close()
+    except (TypeError, ValueError, TimeoutError):
+        await websocket.close(code=1008)
+    except (WebSocketDisconnect, OSError):
+        pass
+
+
+@app.websocket("/agent/voice/live")
+async def live_voice(websocket: WebSocket):
+    """One opt-in microphone owner. A lost client stops capture, even in silence."""
+    from voice import live
+
+    try:
+        _require_local(websocket)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    stop = threading.Event()
+    worker = None
+    receiver = delivery = None
+    loop = asyncio.get_running_loop()
+    events = asyncio.Queue(maxsize=24)
+
+    def publish(event):
+        def deliver():
+            if not stop.is_set():
+                if events.full():
+                    stop.set()
+                    return
+                events.put_nowait(event)
+        if not stop.is_set():
+            loop.call_soon_threadsafe(deliver)
+
+    try:
+        start = await asyncio.wait_for(websocket.receive_text(), timeout=5)
+        try:
+            options = live.stream_options(start)
+        except ValueError:
+            await websocket.close(code=1008)
+            return
+        worker = threading.Thread(target=live.listen, args=(stop, publish), kwargs=options,
+                                  daemon=True, name="monday-local-stt")
+        worker.start()
+        receiver = asyncio.create_task(websocket.receive())
+        while not stop.is_set():
+            delivery = asyncio.create_task(events.get())
+            done, _ = await asyncio.wait([receiver, delivery], timeout=15, return_when=asyncio.FIRST_COMPLETED)
+            if receiver in done or not done:
+                break
+            event = delivery.result()
+            await asyncio.wait_for(websocket.send_json(event), timeout=3)
+            if event["type"] in {"error", "complete"}:
+                break
+    except (WebSocketDisconnect, TimeoutError, OSError):
+        pass
+    finally:
+        stop.set()
+        for task in (delivery, receiver):
+            if task and not task.done():
+                task.cancel()
+        if worker:
+            await asyncio.to_thread(worker.join, .6)
+        try:
+            await websocket.close()
+        except (RuntimeError, WebSocketDisconnect, OSError):
+            pass
 
 
 @app.websocket("/agent/audio")
@@ -581,12 +728,33 @@ async def voice_speak(req: SpeakRequest) -> Dict[str, Any]:
     return _PLANNER.voice_agent.speak(req.text)
 
 
+@app.get("/agent/voice/devices", tags=["Voice Agent"])
+def voice_devices(request: Request):
+    """Return local inputs on demand. No input stream is started."""
+    _require_local(request)
+    from voice import live, stt, whisper_stt
+
+    try:
+        devices = live.input_devices()
+    except Exception as exc:
+        raise HTTPException(503, "Cannot list audio inputs. Check sounddevice and your audio driver.") from exc
+    whisper = whisper_stt.available()
+    return {"inputs": devices, "pause": live.silence_ms(), "whisper": whisper,
+            "model_installed": whisper or stt.vosk_available()}
+
+
 @app.get("/agent/voice/listen", tags=["Voice Agent"])
-async def voice_listen(timeout: int = 5, engine: str = "auto") -> Dict[str, Any]:
-    """Listens for voice audio input."""
+def voice_listen(request: Request, timeout: int = 5, engine: str = "auto",
+                 device: str = "", pause: int | None = None) -> Dict[str, Any]:
+    """One-shot recording runs in FastAPI's thread pool, outside the event loop."""
+    _require_local(request)
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Use the local console to activate voice.")
     if _PLANNER is None:
         raise HTTPException(503, "Planner offline.")
-    return _PLANNER.voice_agent.listen(timeout_seconds=timeout, engine=engine)
+    if len(device) > 24 or (pause is not None and not 280 <= pause <= 1100):
+        raise HTTPException(422, "Invalid microphone settings.")
+    return _PLANNER.voice_agent.listen(timeout_seconds=timeout, engine=engine, device=device, pause=pause)
 
 
 

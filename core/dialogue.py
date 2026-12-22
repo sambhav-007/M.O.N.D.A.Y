@@ -115,6 +115,8 @@ def spec(command):
         rule += " Start with the central idea. Use a small worked example and explain each step."
     elif re.match(r"^(?:write|debug|implement).*(?:python|code|function|javascript|program)", text, re.I):
         rule += " Provide the complete runnable solution first, one example, and mention important limitations."
+    if not fields and re.search(r"\bfew (?:lines|sentences) (?:about|on|describing|explaining)\b", text, re.I):
+        rule += " Use two short sentences, under 40 words total. Put each on a new line. Omit titles."
     fmt = None
     if fields:
         fmt = {"type": "object", "properties": {k: {"type": "string"} for k in fields},

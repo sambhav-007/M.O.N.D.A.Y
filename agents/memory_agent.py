@@ -347,6 +347,8 @@ class MemoryAgent:
             query_terms = set(re.findall(r"\w+", query_clean.lower()))
             results = []
             for idx in top_indices:
+                if contextual and sims[idx] <= 0:
+                    continue  # Recency alone must not inject unrelated facts into an answer.
                 lexical = len(query_terms & set(re.findall(r"\w+", corpus[idx].lower()))) / max(len(query_terms), 1)
                 # Access frequency is capped and recency decays over roughly
                 # thirty days. These are ranking signals, never substitutes for
@@ -380,7 +382,7 @@ class MemoryAgent:
             method = "substring_fallback"
 
         msg = f"✓ Recalled {len(results)} memories matching '{query_clean}'." if results else f"Found 0 matching memories for '{query_clean}'."
-        if results and not (state and state.private):
+        if results and not contextual and not (state and state.private):
             with sqlite3.connect(MEMORIES_DB_PATH) as conn:
                 conn.executemany(
                     "UPDATE memories SET access_count = access_count + 1, last_accessed = CURRENT_TIMESTAMP WHERE id = ?",

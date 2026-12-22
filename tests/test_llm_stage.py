@@ -36,7 +36,7 @@ from core.llm import (
 from core import planner as planner_module
 from core.planner import MasterPlanner
 from core.router import Router
-from core.skills import Skill, SkillRegistry
+from core.skills import Skill
 
 
 @pytest.fixture(scope="module")
@@ -1013,3 +1013,22 @@ def test_a_server_with_no_preferred_model_says_what_it_wanted(registry, monkeypa
     assert stage.available() is False
     assert PREFERRED_MODELS[0] in stage.unavailable_reason
     assert "mistral:7b" in stage.unavailable_reason
+
+
+def test_prewarm_loads_only_an_installed_answer_model_without_a_chat(monkeypatch, registry):
+    from unittest.mock import Mock
+    ollama = pytest.importorskip("ollama")
+    client = Mock()
+    monkeypatch.setattr(ollama, "Client", Mock(return_value=client))
+    monkeypatch.delenv("MONDAY_LLM", raising=False)
+    stage = LlmStage(registry)
+    stage.model = "local"
+    stage._names = {"local", "writer"}
+    monkeypatch.setattr(stage, "available", lambda: True)
+    monkeypatch.setenv("MONDAY_ANSWER_MODEL", "missing")
+    assert not stage.prewarm()
+    client.generate.assert_not_called()
+    monkeypatch.setenv("MONDAY_ANSWER_MODEL", "writer")
+    assert stage.prewarm()
+    client.generate.assert_called_once_with(model="writer", prompt="", keep_alive="15m")
+    client.chat.assert_not_called()

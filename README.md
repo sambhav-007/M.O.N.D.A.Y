@@ -11,11 +11,16 @@
 
 ## Try Pilot and conversation
 
-Run `py -3.12 app.py` after [installing the dependencies](#install-on-windows). On Windows, select **PILOT** or say “Pilot mode. Add twelve and thirty.” You should see the cursor click through Calculator and check its display. Continue with “Now multiply seven by eight.” Pilot moves the **real pointer**. Move the mouse yourself, press Escape twice during a run, or use `/stop` to interrupt. Say “Pilot off” to exit.
+Run `py -3.12 app.py` after [installing the dependencies](#install-on-windows). On Windows, select **PILOT** or, with Voice already on, say “Monday, Pilot mode.” Pilot starts the microphone and listens continuously. When the floating 3D entity says **Listening**, speak directly. Try “Open Calculator and add twelve and thirty,” then “Now multiply seven by eight.”
+
+The same WebGL entity you see in Presence mode floats at the top center of your screen. It contracts while listening and expands while speaking. A label shows the current task or confirmation. You can click through it. For a sensitive click such as **Close**, check the named target, then say **yes** or **no** or use the buttons in the app. If you decline, you can still use the previous control numbers. If the target has changed, say “show controls” again.
+
+Pilot moves the **real pointer**. Move the mouse yourself or press Escape twice during a run to interrupt. Click **Voice** to mute the microphone. Say **Pilot off** or click **PILOT ON** to exit. Voice returns to wake-word mode if it was already on, and turns off if Pilot started it.
 
 | Try this | What happens |
 |---|---|
 | `show controls in Notepad` followed by `point at #2` | Pilot reads visible Windows controls and highlights one. You can say “click number two”. |
+| With Pilot on, ask “Write a few lines about AI” and then “Write this in Notepad” | Uses the last generated answer in this conversation. Pilot checks for one blank editor, writes plain text, checks the result and leaves the tab unsaved. |
 | `/pilot open Notepad and type "Hello from Monday"` | Checks for one blank editor and verifies the text. Leaves the tab unsaved. |
 | `/pilot guide find the search box in Chrome` | A local model suggests a numbered target in an open browser. Clicking requires your command. |
 | `/ask Compare SQLite and PostgreSQL in a two-row table` | Uses an installed local model. Follow up with “Which one should I use for a small app?” |
@@ -23,6 +28,18 @@ Run `py -3.12 app.py` after [installing the dependencies](#install-on-windows). 
 | `/models`, `/private on`, `/memories`, `/forget <key>`, `/new` | Checks model status or manages the conversation and saved facts. |
 
 See [setup, examples and verification](reports/intelligence_upgrade.md) and [OpenUltron attribution](core/pilot/SOURCES.md).
+
+## Talk to Monday
+
+Click **Voice** or press **Ctrl+L**. Wait for **VOICE: LOCAL** and watch the dot respond to sound. Say “Monday, what time is it?” You can also say “Monday”, pause for the listening prompt, then speak. Outside Pilot, repeat the name for a new command. Press Space outside the input box for one request without the wake word.
+
+Open the arrow beside **Voice**. **Whisper · Local English** means Monday uses the local Whisper model for completed commands. To install the English weights on a new machine after installing the project dependencies, run `py -3.12 -m voice.whisper_stt --install` once and restart the app. The installer verifies a pinned model download. Recognition runs offline.
+
+Vosk provides fast wake feedback and serves as the fallback when Whisper is unavailable. To enable it separately, extract `vosk-model-small-en-us-0.15` from the [Vosk model list](https://alphacephei.com/vosk/models) into `models/vosk-model-small-en-us` or set `MONDAY_VOSK_MODEL` in `.env`.
+
+If the dot stays still, click the arrow next to **Voice**, turn off live listening and choose a microphone. **Test volume** measures volume for eight seconds. **Test phrase** shows a local transcript without submitting a command. Try saying “Monday, Pilot mode” to check recognition. Try **Relaxed** if your words get cut off. These settings apply to local listening and push-to-talk. Shift-click Voice while off to use browser recognition where supported. The browser service may transmit audio.
+
+See [voice settings and replay checks](reports/intelligence_upgrade.md#local-voice-and-response-time).
 
 ## Product demo
 
