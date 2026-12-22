@@ -151,23 +151,37 @@ class Desktop:
         rect = focus.BoundingRectangle
         if not (rect.left <= item.x < rect.right and rect.top <= item.y < rect.bottom):
             raise RuntimeError("The expected field did not get focus.")
+
         def check():
             self.guard()
             if not focus.HasKeyboardFocus or focus.IsPassword:
                 raise RuntimeError("The text field changed. Typing stopped.")
+
         def contents():
             check()
             try:
-                pattern = focus.GetTextPattern()
+                pattern = getattr(focus, "GetTextPattern", lambda: None)()
                 if pattern:
-                    return pattern.DocumentRange.GetText(520).rstrip("\r\n")
-                return focus.GetValuePattern().Value.rstrip("\r\n")
+                    text = pattern.DocumentRange.GetText(4100)
+                else:
+                    text = focus.GetValuePattern().Value
+                return text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
             except Exception as exc:
                 raise RuntimeError("I couldn't verify the Notepad text. Check the tab.") from exc
 
         if require_blank and contents() != "":
             raise RuntimeError("This tab already has text. Open a blank Notepad tab first.")
-        dc.type_text(value, check)
+        # The dedicated Notepad path has a verified empty editor. Insert plain text
+        # via the accessibility value pattern when available, without a clipboard.
+        setter = getattr(focus, "GetValuePattern", lambda: None)() if require_blank else None
+        if setter and not setter.IsReadOnly:
+            check()
+            try:
+                setter.SetValue(value.replace("\n", "\r\n"))
+            except Exception as exc:
+                raise RuntimeError("Notepad could not confirm text entry. Check the tab before retrying.") from exc
+        else:
+            dc.type_text(value, check, multiline=require_blank)
         if require_blank:
             for _ in range(5):
                 if contents() == value:

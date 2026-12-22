@@ -7,14 +7,12 @@ Specialized agent for zero-shot voice synthesis (Text-to-Speech) using reference
 
 from __future__ import annotations
 
-import os
-import sys
-import subprocess
 import threading
+import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from core.contracts import AgentResult, FileWritten, TaskQueued
+from core.contracts import AgentResult, FileWritten, TaskQueued, SystemQuery
 from core.security import log_action
 from ml.voice_cloner import MondayVoiceModel
 
@@ -70,8 +68,8 @@ class VoiceAgent:
             except Exception:
                 self.xtts_model = None
 
-        if self.sample_path.exists():
-            self.voice_model.train_from_reference(self.sample_path)
+        self._stop_voice = threading.Event()
+        self._voice_thread = None
 
     def set_voice_enabled(self, enabled: bool) -> bool:
         """Toggles voice output on or off."""
@@ -152,128 +150,71 @@ class VoiceAgent:
             },
         ).as_dict()
 
-    def listen(self, timeout_seconds: int = 5, engine: str = "auto") -> Dict[str, Any]:
-        """
-        Listens for audio speech input from default microphone using sounddevice and converts to text.
-        """
-        log_action("voice_listen", f"timeout={timeout_seconds}s", 1, "success", self.name)
+    def listen(self, timeout_seconds: int = 5, engine: str = "auto", *,
+               device: str = "", pause: int | None = None) -> Dict[str, Any]:
+        """One-shot push to talk. Keep the audio in memory and finish at the first pause."""
+        from voice import live, stt
 
+        if not live.MIC_LOCK.acquire(blocking=False):
+            return AgentResult.failed("Microphone already active.", error="MIC_BUSY").as_dict()
+        stop = threading.Event()
+        audio = bytearray()
         try:
-            import wave
-            import sounddevice as sd  # type: ignore
-            import speech_recognition as sr  # type: ignore
-
-            fs = 16000
-            duration = max(3, int(timeout_seconds))
-            wav_path = self.root_dir / "data" / "staging" / "mic_input.wav"
-            wav_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Record mic audio in 16bit PCM mono
-            recording = sd.rec(int(duration * fs), samplerate=fs, channels=1, dtype='int16')
-            sd.wait()
-
-            with wave.open(str(wav_path.resolve()), 'wb') as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(fs)
-                wf.writeframes(recording.tobytes())
-
-            # Online mode is explicit for the desktop fallback. It sends the
-            # recorded PCM to Google's web-speech recognizer instead of letting
-            # a PyWebView browser implementation decide whether that service is
-            # reachable. Vosk remains a final fallback if the backend request
-            # fails or returns no recognisable speech.
-            from voice import stt
-
-            heard = None
-            if engine.lower() != "google":
-                heard = stt.transcribe_pcm(recording.tobytes(), fs)
-                if heard.ok:
-                    return AgentResult.ok(
-                        f'[Mic] Recognized speech: "{heard.transcript}"',
-                        evidence=FileWritten(
-                            path=str(wav_path), bytes_written=wav_path.stat().st_size
-                        ),
-                        data={"transcript": heard.transcript, "listening": False,
-                              "engine": heard.engine, "offline": True},
-                    ).as_dict()
-                if heard.error == "NO_SPEECH":
-                    return AgentResult.failed(
-                        "[Mic] I didn't hear anything.",
-                        error="NO_SPEECH",
-                        data={"engine": heard.engine, "offline": True},
-                    ).as_dict()
-
-            try:
-                recognizer = sr.Recognizer()
-                with sr.AudioFile(str(wav_path.resolve())) as source:
-                    audio = recognizer.record(source)
-                    transcript = recognizer.recognize_google(audio)
-                    return AgentResult.ok(
-                        f'[Mic] Recognized speech: "{transcript}"',
-                        evidence=FileWritten(
-                            path=str(wav_path), bytes_written=wav_path.stat().st_size
-                        ),
-                        data={"transcript": transcript, "listening": False,
-                              "engine": "google_web_speech", "offline": False,
-                              "offline_unavailable": heard.detail if heard else ""},
-                    ).as_dict()
-            except sr.UnknownValueError:
-                pass
-            except sr.RequestError as err:
-                google_detail = str(err)
-            else:
-                google_detail = "Google returned no transcript."
-
-            offline = stt.transcribe_pcm(recording.tobytes(), fs)
-            if offline.ok:
-                return AgentResult.ok(
-                    f'[Mic] Recognized speech: "{offline.transcript}"',
-                    evidence=FileWritten(
-                        path=str(wav_path), bytes_written=wav_path.stat().st_size
-                    ),
-                    data={"transcript": offline.transcript, "listening": False,
-                          "engine": offline.engine, "offline": True,
-                          "google_fallback_detail": locals().get("google_detail", "")},
-                ).as_dict()
-            return AgentResult.failed(
-                "[Mic] Online recognition was unavailable and the offline recognizer heard nothing.",
-                error="NO_SPEECH" if offline.error == "NO_SPEECH" else "VOICE_RECOGNITION_UNAVAILABLE",
-                data={"engine": "google_web_speech", "offline": True,
-                      "offline_error": offline.error,
-                      "detail": locals().get("google_detail", "")},
+            online = engine.lower() == "google"
+            decoder = None if online else live.Utterances(pause=pause, engine=engine.lower())
+            transcript = ""
+            limit = min(max(int(timeout_seconds), 1), 20) * 1000
+            frames = live.microphone_frames(stop, device=device) if device else live.microphone_frames(stop)
+            for number, frame in enumerate(frames, start=1):
+                if online:
+                    audio.extend(frame)
+                event = decoder.feed(frame) if decoder else None
+                if event and event["type"] == "final":
+                    transcript = event["text"]
+                    break
+                if event and event["type"] == "discard":
+                    return AgentResult.failed(event["reason"], error="NO_SPEECH").as_dict()
+                # Timeout limits the wait for speech. Finish a sentence already in progress.
+                if number * live.FRAME_MS >= limit and (online or not decoder.frames):
+                    break
+            stop.set()
+            if online:
+                import speech_recognition as sr
+                recog = sr.Recognizer()
+                recog.operation_timeout = 6
+                transcript = recog.recognize_google(sr.AudioData(bytes(audio), stt.SAMPLE_RATE, 2))
+            if not transcript:
+                return AgentResult.failed("I didn't hear any speech.", error="NO_SPEECH").as_dict()
+            label = "google_web_speech" if online else decoder.engine
+            return AgentResult.ok(
+                transcript, evidence=SystemQuery(source=label, detail="microphone transcript"),
+                data={"transcript": transcript, "engine": label, "offline": not online, "listening": False}
             ).as_dict()
-        except Exception as err:
-            return AgentResult.failed(
-                f"[Mic] Listening timed out or speech not clear: {err}",
-                error="SPEECH_RECOGNITION_FAILED",
-                data={"listening": False},
-            ).as_dict()
+        except live.VoiceError as exc:
+            return AgentResult.failed(str(exc), error=exc.code).as_dict()
+        except Exception as exc:
+            return AgentResult.failed(f"Microphone unavailable ({type(exc).__name__}). Check your input device.",
+                                      error="SPEECH_RECOGNITION_FAILED").as_dict()
+        finally:
+            stop.set()
+            live.MIC_LOCK.release()
 
     def start_wake_word_listener(self, callback_fn: Optional[Any] = None) -> Dict[str, Any]:
-        """
-        Starts a continuous hands-free background listener loop for the 'Monday' wake phrase.
-        Streams speech directly into M.O.N.D.A.Y. execution engine when triggered.
-        """
-        def continuous_listener_worker():
-            print("🎙️ [Mic] Continuous Hands-free 'Monday' Wake-Word Listener Active.")
-            while True:
-                try:
-                    res = self.listen(timeout_seconds=6)
-                    if res.get("success") and res.get("transcript"):
-                        transcript = res["transcript"]
-                        if "monday" in transcript.lower():
-                            print(f"🎙️ [Wake-Word Triggered] Spoken command: \"{transcript}\"")
-                            if callback_fn:
-                                callback_fn(transcript)
-                except Exception:
-                    pass
+        from voice.live import listen
 
-        t = threading.Thread(target=continuous_listener_worker, daemon=True)
-        t.start()
-        log_action("start_wake_word_listener", "monday", 1, "success", self.name)
-        return AgentResult.ok(
-            "✓ Hands-free continuous 'Monday' Wake-Word listener activated in background.",
-            evidence=TaskQueued(worker="wake-word listener thread", detail="polls the mic every 6s"),
-            data={"wake_word": "Monday"},
-        ).as_dict()
+        if self._voice_thread and self._voice_thread.is_alive():
+            return AgentResult.failed("Already listening.", error="MIC_BUSY").as_dict()
+        self._stop_voice = threading.Event()
+
+        def on_voice(event):
+            if event["type"] == "final" and callback_fn:
+                if re.match(r"^(?:(?:hey|hi|hello|okay) )?m(?:on|un)\s*d(?:ay|ey|y)\b", event["text"], re.I):
+                    callback_fn(event["text"])
+
+        self._voice_thread = threading.Thread(target=listen, args=(self._stop_voice, on_voice), daemon=True)
+        self._voice_thread.start()
+        return AgentResult.ok("Starting local listening.", data={"wake_word": "Monday"},
+                              evidence=TaskQueued(worker="voice", detail="local speech stream")).as_dict()
+
+    def stop_wake_word_listener(self):
+        self._stop_voice.set()

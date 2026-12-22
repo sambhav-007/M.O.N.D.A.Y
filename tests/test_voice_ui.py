@@ -1,10 +1,4 @@
-"""The browser-side voice logic — wake word, echo suppression, barge-in.
-
-`ui/index.html` carries the only speech path in the app. There is no backend
-TTS on this machine (gTTS and pyttsx3 are both absent), so `speechSynthesis` is
-what the user actually hears, and `webkitSpeechRecognition` is what hears them.
-That makes the JavaScript in `Voice` load-bearing, and untested JavaScript in a
-643-line HTML file is exactly where a regression hides.
+"""Browser wake word, local stream, echo suppression and barge-in.
 
 Rather than duplicate the logic in Python — which would test a copy and let the
 shipped code drift away from it — this extracts the `Voice` object *from
@@ -290,7 +284,7 @@ def test_voice_command_uses_the_currently_selected_input():
     ''') == ['battery']
 
 
-def test_network_error_switches_to_the_online_backend_recognizer():
+def test_browser_failure_never_silently_switches_to_remote_polling():
     assert _run_js(r'''
         global.setTimeout = () => 1;
         global.clearTimeout = () => {};
@@ -313,17 +307,15 @@ def test_network_error_switches_to_the_online_backend_recognizer():
         Voice.onError({ error: 'network' });
         console.log(JSON.stringify([
           Voice.live,
-          Voice.offlineFallback,
           elements['live-btn-text'].innerText,
           elements['voice-status'].innerText,
           elements['presence-caption'].innerText,
         ]));
     ''') == [
-        True,
-        True,
-        'VOICE: ONLINE',
-        'Online',
-        '🎙️ "Using the online microphone recognizer. Say Monday to wake me."',
+        False,
+        'VOICE: OFF',
+        'Off',
+        '🎙️ "Speech recognition service is unavailable — check your connection and retry."',
     ]
 
 
@@ -337,7 +329,6 @@ def test_offline_transcript_is_processed_as_a_wake_word_result():
         global.sendCommand = () => commands.push(input.value);
 
         Voice.live = true;
-        Voice.offlineFallback = true;
         Voice.processOfflineTranscript('Monday battery');
         console.log(JSON.stringify(commands));
     ''') == ['battery']
@@ -489,3 +480,131 @@ def test_voice_initializes_before_optional_webgl_entity():
     onload = html.split("window.onload = function() {", 1)[1].split("};", 1)[0]
     assert onload.index("Voice.init()") < onload.index("init3D()")
     assert "console.error('The 3D entity could not be initialized:'" in onload
+
+
+def test_local_voice_without_browser_recognition_handles_split_speech_and_shutdown():
+    assert _run_js(r'''
+        const IDLE_CAPTION = '';
+        const elements = {'live-btn': {dataset: {}}, 'live-dot': {style:{}},
+                          'live-btn-text': {}, 'cmd-input': {value:'draft'}};
+        document.getElementById = id => elements[id];
+        const commands = [];
+        global.sendCommand = () => commands.push(getCommandInput().value);
+        window.location = new URL("http://127.0.0.1:8000/app");
+        window.WebSocket = class {
+            constructor(url){this.url = url.href;}
+            send(value){this.started = value;}
+            close(){this.closed = true; this.onclose();}
+            emit(type, text){this.onmessage({data: JSON.stringify({type, text})});}
+        };
+        Voice.init();
+        Voice.toggleLive();
+        const socket = Voice.socket;
+        socket.onopen();
+        const before = elements['live-btn-text'].innerText;
+        socket.emit("ready");
+        const ready = elements['live-btn-text'].innerText;
+        socket.emit("partial", "monday");
+        socket.emit("final", "money");
+        socket.emit("final", "we should meet on monday");
+        socket.emit("final", "monday");
+        socket.emit("final", "right this in notepad");
+        socket.emit("final", "Monday right a few lines about AI");
+        Voice.toggleLive();
+        socket.emit("final", "Monday battery");
+        console.log(JSON.stringify([socket.url, socket.started, before, ready, commands,
+            getCommandInput().value, socket.closed, Voice.live, Voice.awake]));
+    ''') == ["ws://127.0.0.1:8000/agent/voice/live", "start", "VOICE: STARTING", "VOICE: LOCAL",
+             ["write this in Notepad", "write a few lines about AI"], "draft", True, False, False]
+
+
+def test_weekdays_and_unrelated_speech_do_not_trigger_commands():
+    assert _wake("meet on Monday", "good Monday morning", "today is Monday afternoon",
+                 "money", "one day") == [None] * 5
+
+
+def test_interim_violet_is_not_run_and_final_pilot_is_sent_once():
+    assert _run_js(r'''
+        const commands = [];
+        const input = {value:''};
+        global.getCommandInput = () => input;
+        global.sendCommand = () => commands.push(input.value);
+        global.setTimeout = () => 1;
+        Voice.live = true;
+        Voice.engine = 'whisper';
+        Voice.processOfflineTranscript('Monday Violet mode', false);
+        Voice.processOfflineTranscript('Monday, Pilot mode');
+        Voice.processOfflineTranscript('Monday, Violet mode');
+        Voice.processOfflineTranscript('Monday, show me violet flowers');
+        console.log(JSON.stringify(commands));
+    ''') == ["Pilot mode", "show me violet flowers"]
+
+
+def test_spoken_preview_continues_once_and_stays_stopped_after_interrupt():
+    assert _run_js(r'''
+        const heard = [];
+        window.speechSynthesis.speak = u => heard.push(u.text);
+        const first = 'A stack is last in first out';
+        const whole = first + '. A queue is first in first out.';
+        Voice.speak(first);
+        let preview = {text: first, utterance: Voice.utterance};
+        Voice.finishReply(whole, preview);
+        Voice.speakNextSentence();
+        Voice.speak(first);
+        preview = {text: first, utterance: Voice.utterance};
+        Voice.stopSpeaking();
+        preview.utterance.onstart();
+        Voice.finishReply(whole, preview);
+        console.log(JSON.stringify([heard, Voice.speaking, Voice.speechQueue]));
+    ''') == [["A stack is last in first out", "A queue is first in first out.",
+              "A stack is last in first out"], False, []]
+
+
+def test_pilot_keeps_listening_without_wake_word_and_accepts_a_decision_only_when_pending():
+    assert _run_js(r'''
+        const IDLE_CAPTION = '';
+        const input = {value: 'draft'};
+        global.getCommandInput = () => input;
+        const commands = [];
+        global.sendCommand = () => commands.push(input.value);
+        window.location = new URL("http://127.0.0.1:8000/app");
+        window.WebSocket = class {
+            close(){this.closed = true; this.onclose();}
+            emit(type,text){this.onmessage({data: JSON.stringify({type,text})});}
+        };
+        Voice.init();
+        Voice.setPilot(true);
+        const socket = Voice.socket;
+        socket.emit('ready');
+        socket.emit('partial', 'click number eight');
+        socket.emit('final', 'show controls');
+        socket.emit('final', 'click number nine');
+        socket.emit('final', 'yes');
+        Voice.expectReply({awaiting_tier2_approval:true});
+        Voice.speak('Click number nine, Close in Lesson one. Do you wish to continue?');
+        Voice.stopSpeaking();
+        socket.emit('final','Do you wish to continue?');
+        socket.emit('final','yes');
+        Voice.expectReply({});
+        socket.emit('final','click number sixty-four');
+        socket.emit('final','pilot off');
+        Voice.setPilot(false);
+        socket.emit('final','click number two');
+        console.log(JSON.stringify([commands, socket.closed, Voice.live, Voice.pilot, input.value]));
+    ''') == [["show controls", "click number nine", "yes", "click number sixty-four", "pilot off"],
+             True, False, False, "draft"]
+
+
+def test_pilot_off_restores_wake_word_when_voice_was_already_active():
+    assert _run_js(r'''
+        const IDLE_CAPTION = '';
+        const commands = [];
+        Voice.run = text => commands.push(text);
+        Voice.live = Voice.recognizing = true;
+        Voice.setPilot(true);
+        Voice.processOfflineTranscript('show controls');
+        Voice.setPilot(false);
+        Voice.processOfflineTranscript('show controls');
+        Voice.processOfflineTranscript('Monday, what time is it');
+        console.log(JSON.stringify([commands, Voice.live, Voice.awake]));
+    ''') == [["show controls", "what time is it"], True, False]

@@ -52,6 +52,30 @@
     .status-dot { width: 6px; height: 6px; border-radius: 50%; background: #78bd91; box-shadow: 0 0 8px rgba(120,189,145,.3); }
     .voice-pill { color: #a0a5a3; background: rgba(255,255,255,.025); cursor: pointer; transition: .18s ease; }
     .voice-pill[data-active="true"] { color: #a9d8d2; border-color: var(--line-cool); background: rgba(58,125,126,.13); }
+    .voice-picker { display:flex; gap:1px; }
+    .voice-picker #live-btn { border-radius:6px 0 0 6px; }
+    #mic-settings-btn { border-radius:0 6px 6px 0; padding:0 7px; }
+    #mic-settings-btn:hover { color:var(--gold-soft); border-color:var(--line); }
+    .mic-settings { margin:auto; width:min(422px, 94vw); max-height:92vh; padding:22px; border:1px solid #3c352b;
+      color:var(--text); background:#101214; border-radius:14px; box-shadow:0 18px 90px #000a; }
+    .mic-settings::backdrop { background:#030506b5; backdrop-filter:blur(5px); }
+    .mic-settings h2 { font:600 20px 'Plus Jakarta Sans',sans-serif; }
+    .mic-settings label, .mic-level { display:block; color:var(--gold-soft); font:11px var(--mono); margin:20px 0 8px; }
+    .mic-settings select { width:100%; font-size:13px; padding:10px; background:#191c1e;
+      color:#ebece7; border:1px solid #363a3c; border-radius:6px; text-overflow:ellipsis; }
+    .mic-settings select:focus-visible { outline:1px solid var(--cyan); }
+    .mic-settings :disabled { opacity:.55; cursor:default; }
+    .mic-settings p { font-size:12px; color:#acb3b2; line-height:1.6; margin-top:8px; }
+    .mic-settings .mic-level { display:flex; justify-content:space-between; color:#c2cccb; }
+    #mic-gauge { height:8px; border-radius:4px; overflow:hidden; background:#252b2b; }
+    #mic-gauge-fill { height:100%; background:linear-gradient(90deg,#367e80,var(--cyan)); width:0; transition:width .1s; }
+    #mic-info { min-height:40px; color:#b4d9d6; }
+    .mic-actions { display:flex; flex-wrap:wrap; align-items:center; margin-top:12px; gap:8px; }
+    .mic-actions button { font-size:12px; font-weight:600; padding:9px 12px; border-radius:6px; }
+    #mic-test, #mic-phrase { border:1px solid #335a5b; color:#ade1df; }
+    #mic-info { overflow-wrap:anywhere; user-select:text; }
+    #mic-done { background:var(--gold); color:#171207; margin-left:auto; }
+    .mic-actions button:hover:not(:disabled) { filter:brightness(1.16); }
     .voice-pill:disabled { opacity: .45; cursor: not-allowed; }
     .mode-button { color: var(--gold-soft); border-color: rgba(231,173,88,.28); background: rgba(194,132,45,.1); cursor: pointer; }
     .mode-button:hover { background: rgba(194,132,45,.18); }
@@ -91,6 +115,9 @@
     .send-button { height: 38px; min-width: 74px; padding: 0 14px; border: 1px solid rgba(231,173,88,.3); border-radius: 5px; background: #c99043; color: #17120b; font: 11px var(--mono); cursor: pointer; }
     .send-button:hover { background: #e0ac60; }
     .command-meta { display: flex; align-items: center; justify-content: space-between; padding: 8px 3px 1px; color: #787e7b; font: 10px var(--mono); }
+    #console-voice-caption { color: #9accc6; overflow-wrap: anywhere; }
+    #console-voice-caption:not(:empty) + strong { flex-shrink: 0; margin-left: 12px; }
+    @media(max-width: 670px) { #console-voice-caption + strong { display: none; } }
     .command-meta strong { color: #a5aaa5; font-weight: 400; }
     .console-view { position: relative; z-index: 2; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(300px, .85fr); grid-template-rows: minmax(0, 1fr) auto; gap: 12px; padding: 16px 20px 14px; }
     .console-column { min-height: 0; display: flex; flex-direction: column; gap: 12px; }
@@ -120,6 +147,10 @@
     .task-detail-value:empty { display: none; }
     .task-hold { margin: 13px 14px 0; padding: 10px; border: 1px solid rgba(105,198,196,.2); border-radius: 5px; background: rgba(58,125,126,.08); color: #a5d5d1; font: 10px var(--mono); line-height: 1.6; white-space: pre-line; }
     .approval-box { margin: 12px 14px 0; padding: 11px; border: 1px solid rgba(231,173,88,.34); border-radius: 5px; background: rgba(154,103,36,.1); }
+    #presence-approval { margin: 0 0 10px; background: #1b1711; border-radius: 9px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 12px 16px; }
+    #presence-approval .approval-actions { padding: 0; }
+    #presence-approval .approval-title { font-size: 11px; }
+    .presence-view:has(#presence-approval:not(.hidden)) .presence-result-panel { max-height: min(46vh, calc(100vh - 385px)); }
     .approval-title { color: var(--gold-soft); font: 10px var(--mono); letter-spacing: .07em; }
     .approval-detail { padding-top: 8px; color: #ded9ce; font-size: 11px; line-height: 1.6; }
     .approval-actions { display: flex; gap: 8px; padding-top: 11px; }
@@ -177,14 +208,20 @@
 
     <div class="right-controls flex items-center gap-2 font-mono text-xs no-drag">
       <button id="pilot-btn" class="voice-pill" aria-pressed="false" onclick="togglePilot()"
-              title="AI cursor · move the mouse or press Esc twice to interrupt">
+              title="Pilot turns on continuous listening without a wake word. Move the mouse or press Esc twice to interrupt.">
         <svg width="14" height="16" viewBox="0 0 16 18" fill="currentColor" aria-hidden="true"><path d="M1 1L15 11L8 11L4 17Z"/></svg>
         <span id="pilot-label">PILOT</span>
       </button>
-      <button id="live-btn" onclick="Voice.toggleLive()" title="Always-on listening — say &quot;Monday&quot; (Ctrl+L)" class="voice-pill">
+      <div class="voice-picker">
+      <button id="live-btn" onclick="Voice.toggleLive(event.shiftKey)" title="Local voice · Say Monday (Ctrl+L). Shift-click for browser speech recognition, which may send audio online." class="voice-pill">
         <span id="live-dot" class="status-dot" style="background:#6f7774;box-shadow:none"></span>
         <span id="live-btn-text">VOICE: OFF</span>
       </button>
+      <button id="mic-settings-btn" class="voice-pill" onclick="Microphone.open()" title="Microphone settings"
+              aria-label="Microphone settings" aria-haspopup="dialog" aria-controls="mic-settings">
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+      </button>
+      </div>
       <button id="mode-button" onclick="toggleViewMode()" class="mode-button">
         <span id="mode-btn-text">Console Mode</span>
       </button>
@@ -196,6 +233,34 @@
       </button>
     </div>
   </header>
+
+  <dialog id="mic-settings" class="mic-settings no-drag" aria-labelledby="mic-title" onclose="Microphone.stopTest()">
+    <h2 id="mic-title">Microphone</h2>
+    <p id="mic-engine" style="color:var(--cyan)"></p>
+    <p>Choose the input Monday uses for local voice and push-to-talk.</p>
+    <label for="mic-input">INPUT DEVICE</label>
+    <select id="mic-input" onchange="Microphone.change()" aria-describedby="mic-rate"></select>
+    <p id="mic-rate" style="color:var(--gold-soft)" hidden></p>
+    <label for="mic-pause">PAUSE AFTER SPEECH</label>
+    <select id="mic-pause" onchange="Microphone.change()">
+      <option value="">Default</option>
+      <option value="320">Short · 320 ms</option>
+      <option value="440">Standard · 440 ms</option>
+      <option value="680">Relaxed · 680 ms</option>
+      <option value="920">Long · 920 ms</option>
+    </select>
+    <p>Use a longer pause if Monday cuts you off mid-sentence.</p>
+    <div class="mic-level"><span>INPUT LEVEL</span><span id="mic-value">—</span></div>
+    <div id="mic-gauge" role="meter" aria-label="Input level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div id="mic-gauge-fill"></div>
+    </div>
+    <p id="mic-info" role="status"></p>
+    <div class="mic-actions">
+      <button id="mic-test" onclick="Microphone.test()">Test volume</button>
+      <button id="mic-phrase" onclick="Microphone.test(true)" title="See a local transcript without running the command">Test phrase</button>
+      <button id="mic-done" onclick="document.getElementById('mic-settings').close()">Done</button>
+    </div>
+  </dialog>
 
   <div id="presence-overlay" class="presence-view">
     <div class="presence-readout">
@@ -210,12 +275,19 @@
       </div>
     </div>
     <div class="command-dock">
+      <div id="presence-approval" class="approval-box hidden">
+        <div class="approval-title">AWAITING YOUR DECISION</div>
+        <div class="approval-actions">
+          <button class="approve-button" onclick="sendConfirmation('yes')">YES, CONTINUE</button>
+          <button class="cancel-button" onclick="sendConfirmation('no')">NO, CANCEL</button>
+        </div>
+      </div>
       <div class="command-shell">
         <div class="command-row">
           <input id="cmd-input" type="text" placeholder="Ask M.O.N.D.A.Y. anything..." class="command-input" onkeypress="if(event.key==='Enter') sendCommand()" autocomplete="off" />
           <button onclick="sendCommand()" class="send-button">SEND</button>
         </div>
-        <div class="command-meta"><span>Hold Space to talk</span><strong>Try: “Message Papa I'll be home by 7”</strong></div>
+        <div class="command-meta"><span id="presence-voice-hint">Press Space to talk</span><strong>Try: “Message Papa I'll be home by 7”</strong></div>
       </div>
     </div>
   </div>
@@ -236,11 +308,11 @@
         <div id="task-details" class="task-details"></div>
         <div id="task-hold" class="task-hold hidden"></div>
         <div id="approval-card" class="approval-box hidden">
-          <div class="approval-title">ACTION REQUIRES APPROVAL</div>
+          <div class="approval-title">DO YOU WISH TO CONTINUE?</div>
           <div id="approval-detail" class="approval-detail"></div>
           <div class="approval-actions">
-            <button class="approve-button" onclick="sendConfirmation('yes')">APPROVE</button>
-            <button class="cancel-button" onclick="sendConfirmation('no')">CANCEL</button>
+            <button class="approve-button" onclick="sendConfirmation('yes')">YES, CONTINUE</button>
+            <button class="cancel-button" onclick="sendConfirmation('no')">NO, CANCEL</button>
           </div>
         </div>
       </section>
@@ -269,14 +341,14 @@
           <input id="console-cmd-input" type="text" placeholder="Ask M.O.N.D.A.Y. anything..." class="command-input" onkeypress="if(event.key==='Enter') sendCommand()" autocomplete="off" />
           <button onclick="sendCommand()" class="send-button">SEND</button>
         </div>
-        <div class="command-meta"><span>Hold Space to talk</span><strong>Try: “Message Papa I'll be home by 7”</strong></div>
+        <div class="command-meta"><span id="console-voice-caption" role="status">Press Space to talk</span><strong id="pilot-hint">Try “Monday, what time is it?”</strong></div>
       </div>
     </div>
   </main>
 
   <!-- Three.js 3D WebGL Living Entity Script -->
   <script>
-    let scene, camera, renderer, composer, bloomPass, renderPass, particles, coreMesh, ringMesh;
+    let scene, camera, renderer, composer, bloomPass, renderPass, particles;
     let currentMode = 'idle';
     let viewMode = 'presence'; // 'presence' or 'console'
     let clock = new THREE.Clock();
@@ -310,37 +382,6 @@
         console.warn("EffectComposer fallback:", e);
       }
 
-      // Custom GLSL Fresnel Rim-Lighting Shader Material for Central Molten Core
-      const fresnelShader = {
-        uniforms: {
-          tTime: { value: 0 },
-          color1: { value: new THREE.Color(0xff4500) },
-          color2: { value: new THREE.Color(0xffd700) }
-        },
-        vertexShader: `
-          varying vec3 vNormal;
-          varying vec3 vPosition;
-          void main() {
-            vNormal = normalize(normalMatrix * normal);
-            vPosition = position;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
-        fragmentShader: `
-          uniform float tTime;
-          uniform vec3 color1;
-          uniform vec3 color2;
-          varying vec3 vNormal;
-          varying vec3 vPosition;
-          void main() {
-            float fresnel = pow(1.0 - abs(dot(vNormal, vec3(0.0, 0.0, 1.0))), 2.2);
-            vec3 glowColor = mix(color1, color2, fresnel);
-            float pulse = 0.85 + 0.15 * sin(tTime * 3.0 + vPosition.y * 4.0);
-            gl_FragColor = vec4(glowColor * pulse * (1.2 + fresnel * 2.0), 0.92);
-          }
-        `
-      };
-
       buildParticles(2000);
 
       const light1 = new THREE.PointLight(0xff6a00, 15, 20);
@@ -349,8 +390,6 @@
       scene.add(ambLight);
 
       window.addEventListener('resize', onWindowResize);
-      window.addEventListener('keydown', handleGlobalKey);
-      container.addEventListener('click', togglePushToTalk);
       animate();
     }
 
@@ -426,9 +465,10 @@
     function animate() {
       requestAnimationFrame(animate);
       const now = performance.now();
-      if (!uiVisible && now - lastRenderTime < 250) return;
-      lastRenderTime = now;
-      const t = clock.getElapsedTime();
+      if (!uiVisible && (PilotEntity.streaming || now - lastRenderTime < 250)) return;
+      updateEntity(now);
+      if (composer) composer.render();
+      else renderer.render(scene, camera);
 
       frameCount++;
       if (now - lastFpsTime >= 1000) {
@@ -436,7 +476,13 @@
         frameCount = 0;
         lastFpsTime = now;
       }
+    }
 
+    // Both cameras observe these exact particles, links, rotation and pulse.
+    function updateEntity(now) {
+      const dt = lastRenderTime ? Math.min(3, (now - lastRenderTime) * .06) : 1;
+      lastRenderTime = now;
+      const t = clock.getElapsedTime();
       let rotSpeed = 0.12, pulseSpeed = 1.8, targetScale = 1.0;
       if (currentMode === 'talking') {
         rotSpeed = 0.65; pulseSpeed = 14.0; targetScale = 1.42;
@@ -446,11 +492,12 @@
 
       // Update dynamic particle positions and per-frame self-evolving neural synapses
       if (particlePositions && particlesData.length > 0) {
+        const speed = dt * (currentMode === 'talking' ? 2.5 : 1);
         const P_COUNT = particlesData.length;
         for (let i = 0; i < P_COUNT; i++) {
-          particlePositions[i * 3] += particlesData[i].vx * (currentMode === 'talking' ? 2.5 : 1.0);
-          particlePositions[i * 3 + 1] += particlesData[i].vy * (currentMode === 'talking' ? 2.5 : 1.0);
-          particlePositions[i * 3 + 2] += particlesData[i].vz * (currentMode === 'talking' ? 2.5 : 1.0);
+          particlePositions[i * 3] += particlesData[i].vx * speed;
+          particlePositions[i * 3 + 1] += particlesData[i].vy * speed;
+          particlePositions[i * 3 + 2] += particlesData[i].vz * speed;
 
           const r2 = particlePositions[i*3]**2 + particlePositions[i*3+1]**2 + particlePositions[i*3+2]**2;
           if (r2 > 6.25) {
@@ -501,19 +548,95 @@
         const lScale = targetScale + Math.sin(t * pulseSpeed) * 0.08;
         linesMesh.scale.set(lScale, lScale, lScale);
       }
-      if (composer) {
-        composer.render();
-      } else {
-        renderer.render(scene, camera);
-      }
     }
 
-    function onWindowResize() {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-      if (composer) composer.setSize(window.innerWidth, window.innerHeight);
-    }
+    // A second camera sees only the entity. The desktop, UI, and conversation
+    // are never part of this transparent WebGL render target.
+    const PilotEntity = {
+      socket: null, retry: null, target: null, camera: null, pixels: null,
+      get streaming() { return this.socket?.readyState === 1 && !!this.target; },
+
+      stop() {
+        clearTimeout(this.retry);
+        const socket = this.socket;
+        this.socket = null;
+        if (socket) socket.close();
+        this.target?.dispose();
+        this.target = this.camera = this.pixels = null;
+      },
+
+      connect(token) {
+        this.stop();
+        if (!token || !renderer || !particles || !window.WebSocket) return;
+        const url = new URL('/agent/pilot/entity', window.location.href);
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+        let socket;
+        try { socket = this.socket = new window.WebSocket(url); }
+        catch { return; }  // Native animation is available if WebGL cannot stream.
+        socket.onopen = () => {
+          if (socket !== this.socket) return;
+          socket.send(JSON.stringify({conversation_id: conversationId, pilot_session: token}));
+        };
+        socket.onmessage = ({data}) => {
+          if (socket !== this.socket || socket.readyState !== 1) return;
+          try {
+            const size = Number(data);
+            if (!Number.isInteger(size) || size < 64 || size > 256) throw Error('Invalid entity size');
+            if (!this.target) {
+              this.target = new THREE.WebGLRenderTarget(size, size, {depthBuffer: false});
+              this.camera = new THREE.PerspectiveCamera(45, 1, .1, 100);
+              this.pixels = new Uint8Array(size * size * 4);
+            }
+            this.draw();
+            socket.send(this.pixels);
+          } catch (error) {
+            console.warn('Pilot is using its native animation.', error);
+            this.stop();
+          }
+        };
+        socket.onclose = ({code}) => {
+          if (socket !== this.socket) return;
+          this.stop();
+          if (code !== 1008 && pilotSession === token) {
+            this.retry = setTimeout(() => {
+              if (pilotSession === token) this.connect(token);
+            }, 1500);
+          }
+        };
+      },
+
+      draw() {
+        // A minimized WebView can suspend requestAnimationFrame. In that case
+        // only advance the scene and draw the small, server-paced camera.
+        const now = performance.now();
+        if (!uiVisible || now - lastRenderTime > 100) updateEntity(now);
+        if (renderer.getContext().isContextLost()) throw Error('WebGL context lost');
+        const previous = renderer.getRenderTarget();
+        const pointSize = particles.material.size;
+        const pointCount = particles.geometry.drawRange.count;
+        const lineCount = linesMesh.geometry.drawRange.count;
+        const opacity = linesMesh.material.opacity;
+        const size = this.target.width;
+        try {
+          renderer.setRenderTarget(this.target);
+          // Thin the same cloud at thumbnail scale. Three.js sizes points
+          // against the main drawing buffer, which can be several monitors wide.
+          particles.geometry.setDrawRange(0, 390);
+          particles.material.size = 33 / Math.max(1, renderer.domElement.height);
+          linesMesh.geometry.setDrawRange(0, Math.min(284, lineCount));
+          linesMesh.material.opacity = .50;
+          this.camera.position.z = 7.2 + particles.scale.x * 2.3;
+          renderer.render(scene, this.camera);
+          renderer.readRenderTargetPixels(this.target, 0, 0, size, size, this.pixels);
+        } finally {
+          particles.material.size = pointSize;
+          particles.geometry.setDrawRange(0, pointCount);
+          linesMesh.geometry.setDrawRange(0, lineCount);
+          linesMesh.material.opacity = opacity;
+          renderer.setRenderTarget(previous);
+        }
+      }
+    };
 
     function closeApp() {
       if (window.pywebview && window.pywebview.api) {
@@ -530,40 +653,71 @@
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Voice: wake word, continuous listening, and barge-in.
-    //
-    // This replaces a one-shot recogniser (`continuous = false`,
-    // `interimResults = false`) that could only be started by pressing a key,
-    // heard exactly one utterance, and could not be interrupted once MONDAY
-    // started talking — you waited for it to finish, however long it went on.
-    //
-    // Three things make it feel like a conversation instead:
-    //
-    //   1. It keeps listening. Chrome ends a recognition session on its own
-    //      every ~60s and after most results, so `onend` restarts it. Without
-    //      that restart, "continuous" lasts about a minute.
-    //   2. Nothing acts until it hears the wake word. Always-on listening that
-    //      acts on everything is unusable in a room with other people in it.
-    //   3. Interim results are the whole trick. They arrive while you are still
-    //      speaking, so the moment you start talking over MONDAY we can cancel
-    //      the utterance — which is what "barge-in" is, and why waiting for a
-    //      final result would be far too late.
-    //
-    // All of it is browser-native (Web Speech API). There is no backend TTS on
-    // this machine — gTTS and pyttsx3 are both absent — so `speechSynthesis` is
-    // the only voice, which as a side effect finally settles the double-speak
-    // problem in handoff.md §6: there is exactly one speech path now.
+    // Vosk streams from the loopback service. Browser speech recognition is optional.
+    // Both paths share wake, interruption, and final-command handling.
     const Voice = {
       rec: null,
       supported: false,
       live: false,            // always-on listening armed
-      recognizing: false,     // browser has actually started the microphone
-      offlineFallback: false,
-      offlineLoopTimer: null,
+      recognizing: false,
+      canLocal: false,
+      engine: '',
+      device: '',
+      pause: null,
+      local: false,
+      socket: null,
+      retries: 0,
+      queuedNote: false,
+      pilot: false,
+      pilotStartedVoice: false,
+      waitingApproval: false,
+      lastEcho: '',
+      echoUntil: 0,
+      hearingTimer: null,
+      hearing: false,
+      micError: false,
+
+      setPilot(enabled) {
+        if (this.pilot === enabled) return;
+        this.pilot = enabled;
+        const hint = document.getElementById('pilot-hint');
+        if (hint) hint.innerText = enabled ? 'Say “Pilot off” to exit' : 'Try “Monday, what time is it?”';
+        this.heardSpeech(false);
+        this.disarm();
+        if (enabled) {
+          this.pilotStartedVoice = !this.live;
+          if (this.pilotStartedVoice) this.toggleLive();
+          if (!this.live) this.caption('Pilot is active. Voice unavailable. Check microphone settings.');
+        } else {
+          if (this.pilotStartedVoice && this.live) this.shutdown();
+          this.pilotStartedVoice = false;
+        }
+        this.paint();
+        if (!this.isTalking() && (this.recognizing || !enabled)) this.idle();
+      },
+
+      pilotStatus() {
+        if (this.pilot && typeof reportPilot === 'function') reportPilot();
+      },
+
+      heardSpeech(active) {
+        clearTimeout(this.hearingTimer);
+        if (this.hearing !== active) {
+          this.hearing = active;
+          this.pilotStatus();
+        }
+        if (active) this.hearingTimer = setTimeout(() => this.heardSpeech(false), 2400);
+      },
+
+      rememberEcho() {
+        if (this.lastSpoken) {
+          this.lastEcho = this.lastSpoken;
+          this.echoUntil = Date.now() + 2800;
+        }
+      },
       awake: false,           // wake word heard; next words are a command
       awaitingReply: false,   // backend asked a follow-up question
       interimWake: false,
-      interimWakeText: '',
       speaking: false,
       restartTimer: null,
       wakeTimer: null,
@@ -594,6 +748,10 @@
           : (typeof window.speechSynthesis.getVoices === 'function'
             ? window.speechSynthesis.getVoices()
             : []);
+        if (this.local) {
+          const local = voices.find(v => v.localService && /^en(-|_)/i.test(v.lang));
+          if (local) return local;
+        }
         for (const preferred of this.preferredVoiceNames) {
           const match = voices.find(v => v.name === preferred);
           if (match) return match;
@@ -606,25 +764,23 @@
 
       // "Monday" alone is the wake phrase. Accept common ASR substitutions,
       // including a split "Mon day", without requiring a greeting.
-      WAKE: [/\bm(?:on|un)\s*d(?:ay|ey|y)\b[\s,.:;!?-]*/i],
+      WAKE: [/^[\s,.:!?-]*(?:(?:hey+|hay|hi|hell+o+|ok(?:ay)?|yo)[\s,.:!?-]+(?:to\s+)?)?m(?:on|un)[ -]*d(?:ay|ey|y)\b[\s,.:;!?-]*/i],
 
       // How long to wait for a command after the wake word before standing down.
       WAKE_TIMEOUT_MS: 8000,
 
       init() {
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (!SR) {
-          this.supported = false;
+        this.canLocal = !!window.WebSocket && /^https?:$/.test(window.location?.protocol);
+        this.supported = this.canLocal || !!SR;
+        if (!this.supported) {
           const btn = document.getElementById('live-btn');
           if (btn) {
             btn.disabled = true;
-            btn.title = 'This build has no Web Speech recognition — push-to-talk still works';
-            btn.classList.add('opacity-40', 'cursor-not-allowed');
+            btn.title = 'Open the local desktop console for voice recognition.';
           }
-          return;
         }
-        this.supported = true;
-
+        if (!SR) return;
         const rec = new SR();
         rec.continuous = true;
         rec.interimResults = true;
@@ -632,15 +788,15 @@
         rec.maxAlternatives = 5;
 
         rec.onstart = () => {
+          if (!this.live || this.local) return;
           this.recognizing = true;
-          this.caption(this.awaitingReply
-            ? '🎙️ "Listening for your reply..."'
-            : '👂 "Listening for \'Monday\'..."');
+          this.idle();
           this.paint();
         };
-        rec.onresult = (e) => this.onResult(e);
-        rec.onerror = (e) => this.onError(e);
+        rec.onresult = (e) => { if (this.live && !this.local) this.onResult(e); };
+        rec.onerror = (e) => { if (this.live && !this.local) this.onError(e); };
         rec.onend = () => {
+          if (this.local) return;
           this.recognizing = false;
           this.onEnd();
         };
@@ -664,11 +820,12 @@
       // Proper acoustic echo cancellation is the real answer; comparing against
       // what we are currently saying is the cheap one that works here.
       isEcho(text) {
-        if (!this.lastSpoken) return false;
-        const said = this.lastSpoken.toLowerCase().replace(/[^a-z0-9 ]/g, '');
+        const recent = this.lastSpoken || (Date.now() < this.echoUntil ? this.lastEcho : '');
+        if (!recent) return false;
+        const said = recent.toLowerCase().replace(/[^a-z0-9 ]/g, '');
         const heard = text.toLowerCase().replace(/[^a-z0-9 ]/g, '');
         if (!heard) return false;
-        if (said.includes(heard)) return true;
+        if ((' ' + said + ' ').includes(' ' + heard + ' ')) return true;
         // Adapted from OpenUltron assistant_tools.is_own_echo (Apache-2.0, core/pilot/NOTICE).
         // Recognizers drop endings. Count matching runs rather than scattered shared words.
         const h = heard.split(/\s+/).filter(Boolean).slice(0, 80);
@@ -720,78 +877,64 @@
       },
 
       onResult(event) {
-        let interim = '', final = '';
+        const finals = [], interim = [];
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const result = event.results[i];
-          const chunk = this.transcriptFor(result, !this.awake || this.interimWake);
-          if (event.results[i].isFinal) final += chunk; else interim += chunk;
+          const chunk = this.transcriptFor(result, !this.pilot && (!this.awake || this.interimWake));
+          (result.isFinal ? finals : interim).push(chunk.trim());
         }
-
-        // Barge-in runs on interim text, before anything else — the point is to
-        // react while the user is still mid-word.
-        if (interim) this.maybeBargeIn(interim);
-        if (final) this.maybeBargeIn(final);
-
-        const text = (final || '').trim();
-        if (!text) {
-          if (interim && this.awake) {
-            this.caption(`🎙️ "${interim.trim()}"`);
-          } else if (interim && this.afterWakeWord(interim) === '') {
-            this.interimWake = true;
-            this.interimWakeText = interim.trim();
-            this.arm();
-          }
-          return;
-        }
-        if (this.isEcho(text)) return;
-
-        if (this.awaitingReply) {
-          if (!text) {
-            if (interim) this.caption(`🎙️ "${interim.trim()}"`);
-            return;
-          }
-          this.awaitingReply = false;
-          this.clearWakeTimer();
-          this.interimWake = false;
-          this.interimWakeText = '';
-          this.run(text);
-          return;
-        }
-
-        if (this.awake) {
-          if (this.interimWake) {
-            const normalizedText = text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-            const normalizedWake = this.interimWakeText.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-            const afterWake = this.afterWakeWord(text);
-            this.interimWake = false;
-            this.interimWakeText = '';
-            if (afterWake === '') return;
-            if (normalizedText.startsWith(`${normalizedWake} `) && afterWake !== null) {
-              this.clearWakeTimer();
-              this.awake = false;
-              this.run(afterWake);
-              return;
-            }
-          }
-          this.clearWakeTimer();
-          this.awake = false;
-          this.run(text);
-          return;
-        }
-
+        const text = (finals.length ? finals : interim).join(' ').trim();
+        if (!text || this.isEcho(text)) return;
         const after = this.afterWakeWord(text);
-        if (after === null) return;          // not addressed to us
-        if (after) { this.run(after); return; }   // "monday, what's the time"
-        this.arm();                          // just "monday" — wait for more
+        if (after === null && !this.awake && !this.awaitingReply && !this.pilot) return;
+        if (this.pilot) this.heardSpeech(!finals.length);
+        this.maybeBargeIn(text);
+        if (!finals.length) {
+          if (after !== null && !this.awake && !this.awaitingReply) {
+            this.arm();
+            this.interimWake = true;
+          }
+          if (after !== '') {
+            if (this.awake || this.awaitingReply) this.extendWake();
+            this.caption(this.engine === 'whisper' ? 'Listening…' : '🎙️ ' + (after ?? text));
+          }
+          return;
+        }
+
+        // A partial can change completely before the final transcript.
+        if (!this.pilot && this.interimWake && after === null && !this.awaitingReply) {
+          this.disarm();
+          this.idle();
+          return;
+        }
+        this.disarm();
+        if (after === '') { this.arm(); return; }
+        const command = after ?? text;
+        if (this.pilot && !this.waitingApproval && (typeof approvalId === 'undefined' || !approvalId) && /^(yes|yeah|no|okay|ok|confirm|approve)$/i.test(command)) {
+          this.idle();
+          return;
+        }
+        this.run(command);
+      },
+
+      disarm() {
+        this.clearWakeTimer();
+        this.awake = this.interimWake = this.awaitingReply = false;
       },
 
       arm() {
+        this.interimWake = false;
         this.awake = true;
         setEntityMode('listening');
         this.caption('🎙️ "Yes? I\'m listening."');
+        this.extendWake();
+      },
+
+      extendWake() {
         this.clearWakeTimer();
+        if (this.pilot) return;
         this.wakeTimer = setTimeout(() => {
-          this.awake = false;
+          this.disarm();
           setEntityMode('idle');
           this.caption(this.live ? '👂 "Listening for \'Monday\'..."' : IDLE_CAPTION);
         }, this.WAKE_TIMEOUT_MS);
@@ -802,35 +945,51 @@
       },
 
       run(command) {
+        if (this.pilot && /^(?:pilot(?: mode)? off|(?:exit|stop|turn off|disable) pilot(?: mode)?|cursor(?: mode)? off)[.!?]*$/i.test(command)
+            && typeof sending !== 'undefined' && sending) {
+          togglePilot();
+          return;
+        }
+        // A near match is not permission to start desktop control.
+        if (/^(?:(?:enable|enter|turn on|start) )?(?:violet|violent|violate|pirate) mode[.!?]*$/i.test(command)) {
+          setEntityMode('idle');
+          this.caption('Heard “' + command + '”. For desktop control, say “Monday, enable Pilot mode” or click Pilot.');
+          return;
+        }
+        // Only correct speech homophones in recognizable writing requests.
+        command = command
+          .replace(/^(?:right|write|type) (this|that|it) (?:in|a|into|to|on) note\s*pad[.!]?$/i,
+            'write $1 in Notepad')
+          .replace(/^right (?=(?:a |an |some )?(?:few lines|poem|paragraph|story|essay|email)\b)/i, 'write ');
+        if (typeof sending !== 'undefined' && sending && !/^(\/stop|cancel|stop)$/i.test(command)) {
+          if (/^write (?:this|that|it) in Notepad$/i.test(command)) {
+            this.queuedNote = true;
+            this.caption('Waiting for the answer before writing to Notepad…');
+          } else {
+            this.caption(this.pilot ? 'Working. Say “stop” to interrupt.' : 'Still answering. Say “Monday, stop” or try again when I finish.');
+          }
+          return;
+        }
         const input = getCommandInput();
-        if (input) input.value = command;
+        if (!input) return;
+        const draft = input.value;
+        input.value = command;
+        this.caption('Heard “' + command + '”');
         sendCommand();
+        input.value = draft;
       },
 
       caption(text) {
         const el = document.getElementById('presence-caption');
         if (el) el.innerText = text;
+        const consoleCaption = document.getElementById('console-voice-caption');
+        if (consoleCaption) consoleCaption.innerText = text || 'Press Space to talk';
       },
 
       onError(event) {
-        // These are normal in a continuous session. Any other error means the
-        // recognizer cannot reliably hear a wake word; stop rather than showing
-        // VOICE ON and silently restarting a broken recognizer forever.
         if (event.error === 'no-speech' || event.error === 'aborted') return;
-        if (event.error === 'network') {
-          this.startOnlineFallback();
-          return;
-        }
-
-        this.live = false;
-        this.recognizing = false;
-        this.awake = false;
-        this.interimWake = false;
-        this.interimWakeText = '';
-        this.clearWakeTimer();
-        clearTimeout(this.restartTimer);
-        this.paint();
-
+        this.micError = true;
+        this.shutdown();
         const messages = {
           'not-allowed': 'Microphone blocked — allow access, then turn Voice on again.',
           'service-not-allowed': 'Speech recognition is blocked by the browser.',
@@ -845,69 +1004,88 @@
 
       onEnd() {
         if (!this.live) { this.paint(); return; }
-        if (this.offlineFallback) { this.paint(); return; }
-        // Chrome ends the session by itself; restart it. The delay keeps a
-        // permission failure from becoming a busy loop.
         clearTimeout(this.restartTimer);
         this.paint();
         this.restartTimer = setTimeout(() => this.start(), 350);
       },
 
-      startOnlineFallback() {
-        if (this.offlineFallback) return;
-        this.offlineFallback = true;
-        this.recognizing = false;
-        this.live = true;
-        try { this.rec.stop(); } catch (error) {}
-        clearTimeout(this.restartTimer);
-        this.caption('🎙️ "Using the online microphone recognizer. Say Monday to wake me."');
-        this.paint();
-        this.runOfflineLoop();
-      },
-
-      startOfflineFallback() {
-        this.startOnlineFallback();
-      },
-
-      stopOfflineFallback() {
-        this.offlineFallback = false;
-        clearTimeout(this.offlineLoopTimer);
-        this.offlineLoopTimer = null;
-      },
-
-      async runOfflineLoop() {
-        if (!this.live || !this.offlineFallback) return;
-        const baseUrl = (window.location && window.location.origin && window.location.origin.startsWith('http'))
-          ? window.location.origin
-          : 'http://127.0.0.1:8000';
+      openLocal() {
+        if (!this.live || !this.local) return;
+        const url = new URL('/agent/voice/live', window.location.href);
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+        let socket;
         try {
-          const response = await fetch(`${baseUrl}/agent/voice/listen?timeout=5&engine=google`);
-          if (response.ok) {
-            const data = await response.json();
-            const transcript = data.transcript || data.data?.transcript;
-            if (transcript) this.processOfflineTranscript(transcript);
+          socket = this.socket = new window.WebSocket(url);
+        } catch {
+          this.micError = true;
+          this.shutdown();
+          this.caption('Could not open local speech. Restart the desktop app.');
+          return;
+        }
+        socket.onopen = () => {
+          if (this.socket !== socket) return;
+          socket.send(this.device || this.pause
+            ? JSON.stringify({command: 'start', device: this.device, pause: this.pause})
+            : 'start');
+        };
+        socket.onmessage = ({data}) => {
+          if (this.socket !== socket) return;
+          const event = JSON.parse(data);
+          if (event.type === 'ready') {
+            this.engine = event.engine || '';
+            this.recognizing = true;
+            this.readyAt = Date.now();
+            this.paint();
+            this.idle();
+          } else if (event.type === 'meter') {
+            if (typeof Microphone !== 'undefined') Microphone.level(event.level);
+            const dot = document.getElementById('live-dot');
+            if (dot) dot.style.transform = 'scale(' + (1 + event.level / 70) + ')';
+          } else if (event.type === 'discard') {
+            if (this.pilot) {
+              this.heardSpeech(false);
+              this.idle();
+            } else if (this.interimWake || this.awake || this.awaitingReply) {
+              this.disarm();
+              setEntityMode('idle');
+              this.caption(event.reason);
+            }
+          } else if (event.type === 'error') {
+            if (['OVERRUN', 'LOST_DEVICE'].includes(event.code)) {
+              socket.close();
+              return;
+            }
+            this.micError = true;
+            this.shutdown();
+            this.caption(event.message + (this.rec ? ' Shift-click Voice for browser recognition.' : ''));
+          } else if (this.recognizing && ['partial', 'final'].includes(event.type)) {
+            this.processOfflineTranscript(event.text, event.type === 'final');
           }
-        } catch (error) {
-          this.caption('🎙️ "Online microphone unavailable. Check the microphone and connection."');
-        }
-        if (this.live && this.offlineFallback) {
-          this.offlineLoopTimer = setTimeout(() => this.runOfflineLoop(), 150);
-        }
+        };
+        socket.onclose = () => {
+          if (this.socket !== socket) return;
+          this.socket = null;
+          if (this.recognizing && Date.now() - this.readyAt > 15000) this.retries = 0;
+          this.recognizing = false;
+          this.disarm();
+          if (this.retries >= 3) {
+            this.micError = true;
+            this.shutdown();
+            this.caption('Voice disconnected. Check the microphone and restart Voice.');
+            return;
+          }
+          this.caption('Reconnecting to the microphone…');
+          this.paint();
+          this.restartTimer = setTimeout(() => this.openLocal(), 350 * 2 ** this.retries++);
+        };
       },
 
-      processOfflineTranscript(transcript) {
-        const result = Object.assign(
-          [{ transcript: transcript }],
-          { isFinal: true }
-        );
-        this.onResult({
-          resultIndex: 0,
-          results: [result]
-        });
+      processOfflineTranscript(transcript, isFinal = true) {
+        this.onResult({resultIndex: 0, results: [Object.assign([{transcript}], {isFinal})]});
       },
 
       start() {
-        if (!this.supported || !this.live || this.recognizing) return;
+        if (!this.rec || !this.live || this.local || this.recognizing) return;
         try {
           this.rec.start();
         } catch (error) {
@@ -924,47 +1102,69 @@
         }
       },
 
-      toggleLive() {
-        if (!this.supported) return;
-        this.live = !this.live;
-        if (this.live) {
-          this.caption('🎙️ "Starting voice recognition..."');
-          this.start();
-        } else {
-          this.awake = false;
-          this.recognizing = false;
-          this.stopOfflineFallback();
-          this.interimWake = false;
-          this.interimWakeText = '';
-          this.clearWakeTimer();
-          clearTimeout(this.restartTimer);
-          try { this.rec.stop(); } catch (e) {}
-          this.caption(IDLE_CAPTION);
-          setEntityMode('idle');
+      shutdown() {
+        this.live = this.recognizing = this.queuedNote = false;
+        this.heardSpeech(false);
+        this.disarm();
+        clearTimeout(this.restartTimer);
+        const socket = this.socket;
+        this.socket = null;
+        if (socket) socket.close();
+        if (!this.local && this.rec) {
+          try { this.rec.stop(); } catch {}
         }
+        this.local = false;
+        this.engine = '';
         this.paint();
+        setEntityMode('idle');
+      },
+
+      toggleLive(browserOnly = false) {
+        if (!this.supported) return;
+        if (this.live) {
+          this.shutdown();
+          this.caption(IDLE_CAPTION);
+          return;
+        }
+        this.local = this.canLocal && !browserOnly;
+        if (!this.local && !this.rec) {
+          this.caption('This browser has no speech service. Click Voice for local speech.');
+          return;
+        }
+        this.micError = false;
+        this.live = true;
+        this.retries = 0;
+        this.caption('Starting voice recognition…');
+        this.paint();
+        if (this.local) this.openLocal();
+        else this.start();
       },
 
       paint() {
+        const hint = document.getElementById('presence-voice-hint');
+        if (hint) hint.innerText = this.pilot && this.live ? 'No wake word needed' : 'Press Space to talk';
         const dot = document.getElementById('live-dot');
         const txt = document.getElementById('live-btn-text');
         const btn = document.getElementById('live-btn');
         const active = this.live && this.recognizing;
-        const offline = this.live && this.offlineFallback;
+        const state = !this.live ? 'Off' : !active ? 'Starting' : this.local ? 'Local' : 'On';
         if (dot && txt && btn) {
-          txt.innerText = !this.live
-            ? 'VOICE: OFF'
-            : offline
-              ? 'VOICE: ONLINE'
-              : active
-                ? 'VOICE: ON'
-                : 'VOICE: STARTING';
+          txt.innerText = 'VOICE: ' + state.toUpperCase();
           btn.dataset.active = String(this.live);
-          dot.style.background = active || offline ? '#69c6c4' : '#6f7774';
-          dot.style.boxShadow = active || offline ? '0 0 8px rgba(105,198,196,.34)' : 'none';
+          dot.style.background = active ? '#69c6c4' : '#6f7774';
+          dot.style.boxShadow = active ? '0 0 8px rgba(105,198,196,.34)' : 'none';
+          if (!active) dot.style.transform = '';
         }
         const status = document.getElementById('voice-status');
-        if (status) status.innerText = !this.live ? 'Off' : offline ? 'Online' : active ? 'On' : 'Starting';
+        if (status) status.innerText = active && this.local && this.engine
+          ? (this.engine === 'whisper' ? 'Whisper · local' : 'Vosk · local') : state;
+        if (btn && this.local && active) {
+          btn.title = this.engine === 'whisper' ? 'Whisper · local English · Click to stop' : 'Vosk · local · Click to stop';
+        } else if (btn && !this.live) {
+          btn.title = 'Local voice · Say Monday (Ctrl+L). Shift-click for browser speech recognition, which may send audio online.';
+        }
+        if (typeof Microphone !== 'undefined' && Microphone.dialog.open) Microphone.paint();
+        this.pilotStatus();
       },
 
       // ── Speaking ──────────────────────────────────────────────────────────
@@ -983,9 +1183,9 @@
         return window.speechSynthesis.speaking || window.speechSynthesis.pending;
       },
 
-      speak(text) {
+      speak(text, append = false) {
         if (!('speechSynthesis' in window)) return;
-        this.stopSpeaking();
+        if (!append) this.stopSpeaking();
         // Browser speech is the primary desktop voice path. Normalize result
         // formatting into pauses so lists and status labels sound conversational.
         const clean = (text || '')
@@ -996,19 +1196,33 @@
           .trim();
         if (!clean) return;
 
-        this.lastSpoken = clean;
+        this.lastSpoken = append ? (this.lastSpoken + ' ' + clean).trim() : clean;
         // Short utterances sound more natural than one long browser blob: the
         // engine resets its breath/prosody at sentence boundaries, and the
         // small pause gives the listener a clear turn-taking cue.
-        this.speechQueue = clean.match(/[^.!?]+[.!?]+|[^.!?]+$/g)
+        const sentences = clean.match(/[^.!?]+[.!?]+|[^.!?]+$/g)
           ?.map(sentence => sentence.trim()).filter(Boolean) || [clean];
+        this.speechQueue.push(...sentences);
+        if (append && this.speaking) return;
         this.speaking = true;
+        this.pilotStatus();
         setEntityMode('talking');
         this.speakNextSentence();
       },
 
+      finishReply(spoken, preview) {
+        if (!preview) { this.speak(spoken); return; }
+        // Never resume audio after the user has interrupted it.
+        if (this.utterance !== preview.utterance) return;
+        if (!spoken.startsWith(preview.text)) { this.speak(spoken); return; }
+        const rest = spoken.slice(preview.text.length).replace(/^[.\s]+/, '');
+        if (rest) this.speak(rest, true);
+        else if (!this.speaking) this.idle();
+      },
+
       speakNextSentence() {
         if (!this.speechQueue.length || !this.speaking) {
+          this.rememberEcho();
           this.speaking = false;
           this.lastSpoken = '';
           this.idle();
@@ -1021,27 +1235,37 @@
         u.rate = 0.93 + variation;
         u.pitch = 1.03 + (sentence.length % 7) * 0.006;
         u.volume = 0.94;
-        u.onstart = () => { this.speaking = true; setEntityMode('talking'); };
+        u.onstart = () => { if (this.utterance !== u) return; this.speaking = true; setEntityMode('talking'); };
         u.onend = () => {
-          if (!this.speaking) return;
+          if (!this.speaking || this.utterance !== u) return;
           this.speechTimer = setTimeout(() => this.speakNextSentence(), sentence.endsWith('?') ? 180 : 110);
         };
-        u.onerror = () => { this.speaking = false; this.speechQueue = []; this.lastSpoken = ''; this.idle(); };
+        u.onerror = () => { if (this.utterance !== u) return; this.speaking = false; this.speechQueue = []; this.lastSpoken = ''; this.idle(); };
         this.utterance = u;
         window.speechSynthesis.speak(u);
       },
 
       stopSpeaking() {
+        this.rememberEcho();
+        this.utterance = null;
         if ('speechSynthesis' in window) window.speechSynthesis.cancel();
         if (this.speechTimer) clearTimeout(this.speechTimer);
         this.speechTimer = null;
         this.speechQueue = [];
         this.speaking = false;
         this.lastSpoken = '';
+        this.pilotStatus();
       },
 
       idle() {
-        if (this.awaitingReply) {
+        this.pilotStatus();
+        if (this.pilot && this.live && !this.awaitingReply) {
+          setEntityMode('listening');
+          this.caption('Pilot is listening. Speak directly or say “Pilot off”.');
+          return;
+        }
+        if (this.awaitingReply && this.live) {
+          if (this.local) this.extendWake();
           setEntityMode('listening');
           this.caption('🎙️ "Listening for your reply..."');
           return;
@@ -1051,6 +1275,7 @@
       },
 
       expectReply(result) {
+        this.waitingApproval = !!result?.awaiting_tier2_approval;
         this.awaitingReply = Boolean(result && (
           result.pending_clarification === true
           || result.awaiting_tier2_approval === true
@@ -1060,6 +1285,7 @@
           || result.awaiting_subject === true
         ));
         if (this.awaitingReply && this.live && !this.isTalking()) {
+          if (this.local) this.extendWake();
           setEntityMode('listening');
           this.caption('🎙️ "Listening for your reply..."');
         }
@@ -1067,6 +1293,157 @@
     };
 
     const IDLE_CAPTION = '';
+
+    const Microphone = {
+      dialog: document.getElementById('mic-settings'),
+      input: document.getElementById('mic-input'),
+      pause: document.getElementById('mic-pause'),
+      info: document.getElementById('mic-info'),
+      button: document.getElementById('mic-test'),
+      phraseButton: document.getElementById('mic-phrase'),
+      socket: null,
+      timeout: null,
+      loaded: false,
+      installed: false,
+      load() {
+        try {
+          const stored = JSON.parse(localStorage.getItem('monday.audio') || '{}');
+          if (/^[a-f0-9]{24}$/.test(stored.device)) Voice.device = stored.device;
+          if ([320,440,680,920].includes(stored.pause)) Voice.pause = stored.pause;
+        } catch {}
+      },
+      async open() {
+        this.dialog.showModal();
+        this.loaded = false;
+        this.level(null);
+        this.info.innerText = 'Looking for audio inputs…';
+        this.input.replaceChildren(new Option('Loading…', ''));
+        this.paint();
+        try {
+          const response = await fetch('/agent/voice/devices', {cache:'no-store'});
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.detail || 'Could not load audio inputs.');
+          this.installed = data.model_installed;
+          this.whisper = data.whisper;
+          this.input.replaceChildren(new Option('Default microphone', ''));
+          for (const device of data.inputs) {
+            const rate = device.sample_rate ? ' · ' + (device.sample_rate / 1000) + ' kHz' : '';
+            const option = new Option(device.name + ' · ' + device.host + rate + (device.default ? ' (system)' : ''), device.key);
+            if (device.sample_rate && device.sample_rate < 16000) option.dataset.lowRate = 'true';
+            this.input.add(option);
+          }
+          if (Voice.device && !data.inputs.some(d => d.key === Voice.device)) {
+            this.input.add(new Option('Unavailable · choose another input', Voice.device));
+          }
+          this.input.value = Voice.device;
+          this.pause.options[0].text = 'Default · ' + data.pause + ' ms';
+          this.pause.value = Voice.pause || '';
+          this.loaded = true;
+          this.paint();
+        } catch (e) {
+          this.info.innerText = e.message;
+        }
+      },
+      change() {
+        Voice.device = this.input.value;
+        Voice.pause = Number(this.pause.value) || null;
+        this.level(null);
+        this.paint();
+        try {
+          localStorage.setItem('monday.audio', JSON.stringify({device:Voice.device, pause:Voice.pause}));
+        } catch {
+          this.info.innerText = 'Settings applied in this window only.';
+        }
+      },
+      paint() {
+        const testing = !!this.socket;
+        const rateHint = document.getElementById('mic-rate');
+        rateHint.hidden = !this.input.selectedOptions[0]?.dataset.lowRate;
+        rateHint.innerText = rateHint.hidden ? '' : 'Speech can sound muffled on this input. Try a 16 kHz or higher option if available.';
+        this.input.disabled = this.pause.disabled = !this.loaded || Voice.live || testing || isPushToTalk;
+        this.button.disabled = !this.loaded || isPushToTalk;
+        this.button.innerText = Voice.live ? 'Turn off Voice' : testing ? 'Stop test' : 'Test volume';
+        this.phraseButton.hidden = Voice.live || testing;
+        this.phraseButton.disabled = !this.loaded || !this.installed || isPushToTalk;
+        if (!this.loaded || testing) return;
+        const whisper = Voice.live ? Voice.engine === 'whisper' : this.whisper;
+        document.getElementById('mic-engine').innerText = Voice.live && !Voice.local
+          ? 'Browser speech recognition' : whisper ? 'Whisper · Local English'
+          : this.installed ? 'Vosk · Local recognition' : 'No speech model installed';
+        if (isPushToTalk) this.info.innerText = 'Wait for push-to-talk to finish.';
+        else if (Voice.live) this.info.innerText = 'Voice is on. Turn it off to change inputs or run a test.';
+        else if (!this.installed) this.info.innerText = 'You can test the input. Install the local Whisper model for speech recognition.';
+        else this.info.innerText = 'Check volume for 8 seconds or see how Monday hears a phrase. Neither test saves audio or runs commands.';
+      },
+      level(value) {
+        if (!this.dialog.open) return;
+        document.getElementById('mic-value').innerText = value === null ? '—' : value + '%';
+        document.getElementById('mic-gauge').setAttribute('aria-valuenow', value || 0);
+        document.getElementById('mic-gauge-fill').style.width = (value || 0) + '%';
+      },
+      test(phrase = false) {
+        if (Voice.live) { Voice.toggleLive(); this.level(null); return; }
+        if (this.socket) { this.stopTest(); return; }
+        if (!Voice.canLocal) { this.info.innerText = 'Open the desktop console for local testing.'; return; }
+        Voice.stopSpeaking();
+        const url = new URL('/agent/voice/live', window.location.href);
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+        const socket = this.socket = new window.WebSocket(url);
+        this.paint();
+        this.info.innerText = 'Connecting to the microphone…';
+        this.timeout = setTimeout(() => this.stopTest('Test timed out. Check your microphone.'), 14000);
+        socket.onopen = () => {
+          if (this.socket === socket) socket.send(JSON.stringify({
+            command: phrase ? 'start' : 'test', device: Voice.device, pause: Voice.pause
+          }));
+        };
+        socket.onmessage = ({data}) => {
+          if (this.socket !== socket) return;
+          const event = JSON.parse(data);
+          if (event.type === 'ready') {
+            this.info.innerText = phrase
+              ? 'Say “Monday, Pilot mode” or another short phrase. No command will run.'
+              : 'Speak normally for a few seconds. Watch for movement above.';
+            if (phrase) document.getElementById('mic-engine').innerText =
+              event.engine === 'whisper' ? 'Whisper · Local English' : 'Vosk · Local recognition';
+          }
+          // Deliberately separate from Voice.onResult. A test never dispatches a command.
+          if (phrase && event.type === 'final') {
+            this.stopTest('Heard “' + event.text + '”. No command was run.');
+            return;
+          }
+          if (phrase && event.type === 'discard') {
+            this.stopTest('I couldn’t identify a clear phrase. Check the input or try a longer pause.');
+            return;
+          }
+          if (event.type === 'meter') this.level(event.level);
+          if (event.type === 'error') this.stopTest(event.message);
+          if (event.type === 'complete') {
+            this.stopTest(event.peak < 5
+              ? 'Very little sound detected. Check mute or select another input.'
+              : 'Sound detected. Turn on Voice and say “Monday” to try recognition.');
+            this.level(event.peak);
+            document.getElementById('mic-value').innerText = 'Peak ' + event.peak + '%';
+          }
+        };
+        socket.onclose = () => {
+          if (this.socket === socket) this.stopTest('Test disconnected. Try again.');
+        };
+      },
+      stopTest(message) {
+        const socket = this.socket;
+        this.socket = null;
+        clearTimeout(this.timeout);
+        if (socket) socket.close();
+        if (!this.dialog.open) {
+          this.info.innerText = '';
+          return;
+        }
+        this.level(null);
+        this.paint();
+        if (message) this.info.innerText = message;
+      }
+    };
 
     let activeRoute = null;
     let activePipeline = null;
@@ -1091,15 +1468,14 @@
     }
 
     async function togglePushToTalk() {
-      if (isPushToTalk) {
-        isPushToTalk = false;
-        setEntityMode('idle');
-        Voice.idle();
+      if (Voice.live) {
+        Voice.stopSpeaking();
+        if (Voice.recognizing) Voice.arm();
         return;
       }
-
+      if (isPushToTalk) return;
       setEntityMode('listening');
-      document.getElementById('presence-caption').innerText = '🎙️ "Listening... Speak into your microphone now."';
+      Voice.caption('Listening… Speak now.');
       isPushToTalk = true;
 
       const baseUrl = (window.location.origin && window.location.origin.startsWith('http')) 
@@ -1107,28 +1483,34 @@
         : 'http://127.0.0.1:8000';
 
       try {
-        const res = await fetch(`${baseUrl}/agent/voice/listen?timeout=6`);
+        const query = new URLSearchParams({timeout: 6});
+        if (Voice.device) query.set('device', Voice.device);
+        if (Voice.pause) query.set('pause', Voice.pause);
+        const res = await fetch(baseUrl + '/agent/voice/listen?' + query, {cache:'no-store'});
         const data = await res.json();
         isPushToTalk = false;
+        if (Microphone.dialog.open) Microphone.paint();
         if (data.transcript && data.transcript.trim()) {
-          const input = getCommandInput();
-          if (input) input.value = data.transcript.trim();
-          document.getElementById('presence-caption').innerText = `🎙️ "Heard: '${data.transcript}'"`;
-          sendCommand();
+          const words = data.transcript.trim();
+          const after = Voice.afterWakeWord(words);
+          if (after === '') Voice.caption('Press Space and say your command.');
+          else Voice.run(after ?? words);
         } else {
           setEntityMode('idle');
-          Voice.idle();
+          Voice.caption(data.message || data.detail || 'No speech detected. Try again.');
         }
       } catch(err) {
         isPushToTalk = false;
+        if (Microphone.dialog.open) Microphone.paint();
         setEntityMode('idle');
-        Voice.idle();
+        Voice.caption('Could not reach the local microphone service.');
         const cmdIn = document.getElementById('cmd-input');
         if (cmdIn) cmdIn.focus();
       }
     }
 
     function handleGlobalKey(e) {
+      if (Microphone.dialog.open) return;
       if (e.code === 'Escape') {
         closeApp();
       } else if (e.code === 'Space' && e.altKey) {
@@ -1141,7 +1523,7 @@
       } else if (e.code === 'KeyL' && e.ctrlKey) {
         e.preventDefault();
         Voice.toggleLive();
-      } else if (e.code === 'Space' && document.activeElement.tagName !== 'INPUT') {
+      } else if (e.code === 'Space' && !e.repeat && !['INPUT', 'TEXTAREA', 'BUTTON'].includes(document.activeElement.tagName)) {
         e.preventDefault();
         // Reaching for the mic while MONDAY is talking means "stop and listen".
         Voice.stopSpeaking();
@@ -1328,6 +1710,8 @@
       const approval = execution.resultData && execution.resultData.awaiting_tier2_approval === true
         && execution === executions[executions.length - 1];
       if (approvalCard) approvalCard.classList.toggle('hidden', !approval);
+      document.getElementById('presence-approval').classList.toggle('hidden',
+        !executions[executions.length - 1]?.resultData?.awaiting_tier2_approval);
       if (approval) {
         const detail = document.getElementById('approval-detail');
         if (detail) {
@@ -1355,14 +1739,13 @@
       activeExecution.routingDecision = route;
       activeExecution.routingData = rl;
       activeExecution.resultData = exec;
-      const intent = ic.predicted_intent || '';
+      const pilot = exec.skill === 'pilot';
+      const intent = exec.generated ? 'Conversation' : pilot ? 'Desktop control' : exec.intent || ic.predicted_intent || '';
       setPipelineValue('INTENT', intent, intent ? 'accent' : '');
-      const routeParts = [];
-      if (route && route.stage) routeParts.push(route.stage);
-      if (rl && rl.strategy) routeParts.push(`strategy: ${rl.strategy}`);
-      const routing = routeParts.join(' · ');
+      const routing = exec.generated ? (exec.host === 'remote' ? 'Hosted model answer' : 'Local model answer')
+        : pilot ? 'Windows Pilot' : route?.stage || rl?.strategy || '';
       setPipelineValue('ROUTING', routing, routing ? 'cool' : '');
-      const skill = (route && route.skill) || exec.selected_skill || exec.skill || '';
+      const skill = exec.generated ? exec.model : exec.selected_skill || exec.skill || route?.skill || '';
       setPipelineValue('AGENT / SKILL', skill, skill ? 'cool' : '');
       activeRoute = route || null;
 
@@ -1372,14 +1755,8 @@
         : exec.message_sent === false && exec.phone
           ? 'WhatsApp opened'
           : exec.action_name || exec.action || exec.operation || '';
-      setPipelineValue('ACTION', action || 'No separate action field returned', action ? 'accent' : 'muted');
-      const resultMessage = (msg || '').replace(/^[✓❌]\s*/, '');
-      const result = exec.success === true
-        ? `✓ Handler returned success${resultMessage ? ` · ${resultMessage}` : ''}`
-        : exec.success === false
-          ? `✕ Handler returned failure${resultMessage ? ` · ${resultMessage}` : ''}`
-          : msg || '';
-      setPipelineValue('RESULT', result, exec.success === true ? 'cool' : '');
+      setPipelineValue('ACTION', action || (exec.success === false ? 'Blocked or failed' : '—'), action ? 'accent' : 'muted');
+      setPipelineValue('RESULT', msg || '', exec.success === true ? 'cool' : '');
       activeExecution.hold = isPreparedMessage
         ? 'WhatsApp opened\nMessage typed\nUSER CONFIRMATION REQUIRED\nPress Enter to send'
         : '';
@@ -1396,12 +1773,14 @@
     }
 
     function sendConfirmation(answer) {
-      if (!selectedExecution || selectedExecution !== executions[executions.length - 1]
-        || !selectedExecution.resultData || selectedExecution.resultData.awaiting_tier2_approval !== true) return;
+      const latest = executions[executions.length - 1]?.resultData;
+      if (sending || !latest?.awaiting_tier2_approval || !approvalId || approvalId !== latest.approval_id) return;
       const input = getCommandInput();
       if (!input) return;
+      const draft = input.value;
       input.value = answer;
       sendCommand();
+      input.value = draft;
     }
 
     // Build only known DOM nodes. Source text and model output never become HTML.
@@ -1463,16 +1842,65 @@
     sessionStorage.setItem('monday.chat', conversationId);
     let approvalId = '';
     let sending = false;
-    let pilotTimer = 0;
-    function paintPilot(enabled) {
+    let pilotTimer = 0, pilotHeartbeat = 0, pilotSession = '', pilotExit = false;
+    let reportedMic = '', reportingSession = '';
+    async function reportPilot(force = false) {
+      const token = pilotSession;
+      if (!token || !Voice.pilot || reportingSession === token) return;
+      const microphone = !Voice.live ? (Voice.micError ? 'error' : 'off')
+        : !Voice.recognizing ? 'starting' : Voice.speaking ? 'speaking' : Voice.hearing ? 'hearing' : 'listening';
+      if (!force && reportedMic === microphone) return;
+      reportingSession = token;
+      reportedMic = microphone;
+      try {
+        const response = await fetch('/agent/pilot/status', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({conversation_id: conversationId, pilot_session: token, microphone})
+        });
+        if (!response.ok) return;
+        const status = await response.json();
+        if (token !== pilotSession) return;
+        if (!status.active) { paintPilot(false); return; }
+        clearTimeout(pilotTimer);
+        pilotTimer = setTimeout(() => paintPilot(false), 300000);
+      } catch { /* A lost connection expires locally and on the server. */ }
+      finally {
+        // Send only the latest state if speech changed during the previous request.
+        if (reportingSession === token) {
+          reportingSession = '';
+          if (pilotSession === token) reportPilot();
+        }
+      }
+    }
+
+    function paintPilot(enabled, remaining = 300000, token = '') {
       const btn = document.getElementById('pilot-btn');
       btn.setAttribute('aria-pressed', String(enabled));
       document.getElementById('pilot-label').textContent = enabled ? 'PILOT ON' : 'PILOT';
       clearTimeout(pilotTimer);
-      if (enabled) pilotTimer = setTimeout(() => paintPilot(false), 300000);
+      if (enabled && token && pilotSession === token) {
+        pilotTimer = setTimeout(() => paintPilot(false), remaining);
+        return;
+      }
+      clearInterval(pilotHeartbeat);
+      reportedMic = '';
+      pilotSession = enabled ? token : '';
+      Voice.setPilot(enabled);
+      PilotEntity.connect(pilotSession);
+      if (enabled) {
+        pilotTimer = setTimeout(() => paintPilot(false), remaining);
+        pilotHeartbeat = setInterval(() => reportPilot(true), 25000);
+        reportPilot();
+      }
     }
     function togglePilot() {
-      if (sending) { stopReply(); return; }
+      if (sending) {
+        if (Voice.pilot) {
+          pilotExit = true;
+          stopReply();
+        }
+        return;
+      }
       const input = getCommandInput();
       const draft = input.value;
       input.value = document.getElementById('pilot-btn').getAttribute('aria-pressed') === 'true'
@@ -1482,6 +1910,8 @@
     }
     async function stopReply() {
       if (!sending) return;
+      Voice.queuedNote = false;
+      Voice.stopSpeaking();
       await fetch('/agent/execute', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({command: '/stop', conversation_id: conversationId})
@@ -1498,8 +1928,21 @@
         return;
       }
       sending = true;
-      try { await submitCommand(); }
-      finally { sending = false; }
+      let result;
+      try { result = await submitCommand(); }
+      finally {
+        sending = false;
+        if (pilotExit) {
+          pilotExit = false;
+          if (Voice.pilot) togglePilot();
+        } else if (Voice.queuedNote) {
+          Voice.queuedNote = false;
+          if (Voice.live && result?.success && result.generated && !approvalId) {
+            Voice.stopSpeaking();
+            Voice.run('write this in Notepad');
+          } else Voice.caption('No completed answer to write. Please try again.');
+        }
+      }
     }
 
     async function submitCommand() {
@@ -1508,10 +1951,7 @@
       if (!cmd) return;
 
       const box = document.getElementById('output-box');
-      const userLine = document.createElement('div');
-      userLine.className = 'text-amber-300 border-t border-zinc-800 pt-2 font-bold';
-      userLine.textContent = `user > ${cmd}`;
-      box.appendChild(userLine);
+      Voice.stopSpeaking();
       input.value = '';
       beginPipeline(cmd);
       setEntityMode('thinking');
@@ -1524,7 +1964,6 @@
           const exec = data.execution_result || {};
           const msg = exec.message || '';
           const route = routeFromResult(data, exec);
-          updatePipeline(ic, route, data.rl_routing, exec, msg);
           // `.speech` is the short spoken form the backend derived; `.message`
           // is what belongs on screen. They are deliberately different.
           const spoken = exec.speech || msg;
@@ -1532,7 +1971,7 @@
           setEntityMode('talking');
           speakText(spoken);
           renderResult(activePipeline, ic, exec, msg, route, data.rl_routing);
-          return;
+          return exec;
         } catch (bridgeErr) {
           showPresenceResult('The desktop bridge stopped responding. Check the action history before retrying.');
           return;
@@ -1556,6 +1995,7 @@
       const IDLE_LIMIT_MS = 45000;
 
       let streamed = '';    // model-written text accumulated from `token` events
+      let nextPaint = 0, preview = null;
       const setStatus = (text) => {
         setPipelineValue('RESULT', text, 'muted');
         const live = document.getElementById('presence-result');
@@ -1620,14 +2060,22 @@
               activeExecution.routingDecision = body;
               setPipelineValue('ROUTING', body.stage || '', body.stage ? 'cool' : '');
               setPipelineValue('AGENT / SKILL', body.skill || '', body.skill ? 'cool' : '');
-              setEntityMode('executing');
+              if (!preview) setEntityMode('executing');
             } else if (name === 'progress' || name === 'consulting_remote') {
               setStatus(body.step || 'Consulting hosted model…');
             } else if (name === 'consulting_model') {
               setStatus(`Consulting ${body.model || 'configured model'}…`);
             } else if (name === 'token') {
               streamed += body.text || '';
-              setStatus(streamed);
+              if (body.speech && Voice.live && !preview && !Voice.queuedNote && !Voice.awake &&
+                  'speechSynthesis' in window) {
+                Voice.speak(body.speech);
+                preview = {text: body.speech, utterance: Voice.utterance};
+              }
+              if (performance.now() >= nextPaint) {
+                nextPaint = performance.now() + 50;
+                setStatus(streamed);
+              }
             } else if (name === 'heartbeat') {
               keepAlive();
             } else if (name === 'result') {
@@ -1644,13 +2092,18 @@
         const exec = data.execution_result || {};
         const msg = exec.message || '';
         const route = activeRoute || routeFromResult(data, exec);
-        updatePipeline(ic, route, data.rl_routing, exec, msg);
         const spoken = exec.speech || msg;
 
-        setEntityMode('talking');
-        speakText(spoken);
+        if (preview && exec.generated && exec.success) {
+          Voice.finishReply(spoken, preview);
+        } else if (!Voice.queuedNote) {
+          setEntityMode('talking');
+          speakText(spoken);
+        }
         renderResult(activePipeline, ic, exec, msg, route, data.rl_routing);
+        return exec;
       } catch (err) {
+        if (preview) Voice.stopSpeaking();
         setEntityMode('idle');
         const note = err.name === 'AbortError'
           ? `No response for ${IDLE_LIMIT_MS / 1000}s — the engine may be busy or stopped.`
@@ -1678,16 +2131,13 @@
     function renderResult(card, ic, exec, msg, route, rl) {
       if (!card) return;
       approvalId = exec.approval_id || '';
-      paintPilot(Boolean(exec.pilot_active));
+      if ('pilot_active' in exec || exec.private !== undefined) {
+        paintPilot(Boolean(exec.pilot_active), exec.pilot_remaining_ms, exec.pilot_session);
+      }
       Voice.expectReply(exec);
+      if (Voice.pilot && !Voice.isTalking() && Voice.recognizing) Voice.idle();
       showPresenceResult(msg);
       updatePipeline(ic, route, rl, exec, msg);
-      // `generated` marks an answer a language model wrote rather than one the
-      // assistant observed. The distinction is the whole point of the
-      // ModelAnswered evidence variant, so it has to survive to the screen.
-      if (exec.generated) {
-        setPipelineValue('RESULT', `${msg}\nGenerated by ${exec.model || 'reported model'}; not a verified lookup.`);
-      }
       if (exec.gmail_compose_url) {
         const row = document.createElement('div');
         row.className = 'pipeline-step';
@@ -1705,7 +2155,21 @@
       }
     }
 
+    window.addEventListener('keydown', handleGlobalKey);
+    window.addEventListener('pagehide', () => {
+      Microphone.stopTest();
+      if (pilotSession) {
+        fetch('/agent/pilot/status', {
+          method: 'POST', keepalive: true, headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({conversation_id: conversationId, pilot_session: pilotSession, microphone: 'closed'})
+        }).catch(() => {});
+        paintPilot(false);
+      }
+      if (Voice.live) Voice.shutdown();
+    });
+
     window.onload = function() {
+      Microphone.load();
       Voice.init();
       Voice.loadVoices();
       if ('speechSynthesis' in window) {

@@ -68,6 +68,8 @@ def start_fastapi_server(listener: socket.socket) -> None:
     global SERVER_STARTUP_ERROR
     try:
         from api.main import app
+        # Core loads .env during import. Respect an explicit opt-out.
+        os.environ.setdefault("MONDAY_PREWARM", "on")
         server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
         server.run(sockets=[listener])
     except BaseException as ex:  # noqa: BLE001 - must not vanish into the thread

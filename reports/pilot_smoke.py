@@ -1,7 +1,7 @@
 """Windows-only native Pilot smoke test. Requires pywin32.
 
 Run with py -3.12 -m reports.pilot_smoke. A separate, never-activated Windows
-desktop hosts a test button and both real overlays. No input is synthesized.
+desktop hosts a test button, a multiline editor and both real overlays. No input is synthesized.
 """
 from pathlib import Path
 import os
@@ -35,15 +35,63 @@ def verify(name):
     if not any(e.name == "Find" and e.type == "Button" for e in buttons):
         raise RuntimeError("UI Automation could not read the native button.")
 
+    # Use the real UI Automation patterns while isolating the mouse and keyboard.
+    from unittest.mock import Mock, patch
+    from core.pilot.windows import Desktop
+
+    hwnd = win32gui.CreateWindow("EDIT", "", win32con.WS_VISIBLE | win32con.WS_CHILD | win32con.ES_MULTILINE,
+                                 20, 80, 360, 90, parent, 2, 0, None)
+    win32gui.SetFocus(hwnd)
+    controls = dc._snapshot(auto.ControlFromHandle(parent), fresh=True, unnamed=True)
+    editor = next(item for item in controls if item.type == "Edit")
+    adapter = Desktop()
+    adapter.point = Mock()
+    adapter.guard = Mock()
+    text = "Monday can type multiple lines.\nSecond line with café and 日本語."
+    # GetFocusedControl normally queries the active desktop. Bind this isolated
+    # worker to its thread's own focused HWND instead.
+    class LocalEditor:
+        def __init__(self):
+            self.control = auto.ControlFromHandle(hwnd)
+
+        @property
+        def HasKeyboardFocus(self):
+            return win32gui.GetFocus() == hwnd
+
+        def __getattr__(self, name):
+            return getattr(self.control, name)
+
+    with (patch.object(dc, "type_text", side_effect=AssertionError("No keyboard input allowed")),
+          patch.object(auto, "GetFocusedControl", LocalEditor)):
+
+        adapter.write_blank(editor, text)
+        if win32gui.GetWindowText(hwnd).replace("\r\n", "\n") != text:
+            raise RuntimeError("Editor contents did not match the supplied text.")
+        try:
+            adapter.write_blank(editor, "Must not overwrite this tab.")
+        except RuntimeError as exc:
+            if "blank" not in str(exc):
+                raise
+        else:
+            raise RuntimeError("An occupied tab accepted a second write.")
+
     def wait_for(count):
         # Accessibility or graphics libraries can create other layered windows
         # in this process. Require one visible window from each overlay thread.
-        owners = {overlay._thread.native_id, overlay._pill.native_id}
+        owners = {overlay._thread.native_id, overlay._entity.native_id}
         def collect(hwnd, found):
             thread, pid = win32process.GetWindowThreadProcessId(hwnd)
             if (pid == os.getpid() and thread in owners
                     and win32gui.IsWindowVisible(hwnd)
                     and win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_LAYERED):
+                style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                if not (style & win32con.WS_EX_TRANSPARENT and style & win32con.WS_EX_TOPMOST
+                        and style & 0x08000000):  # WS_EX_NOACTIVATE
+                    raise RuntimeError("Pilot overlay can interfere with desktop input.")
+                if thread == overlay._entity.native_id:
+                    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+                    if abs(left + right - win32api.GetSystemMetrics(0)) > 2 or top > 24 or bottom - top < 110:
+                        raise RuntimeError("Pilot entity is missing from the top centre.")
                 found.add(thread)
             return True
         end = time.monotonic() + 8
@@ -57,8 +105,19 @@ def verify(name):
         raise RuntimeError(f"Expected {count} visible overlays, found {len(found)}.")
 
     try:
-        overlay.show(20)
-        wait_for(2)
+        from core.pilot import PilotState
+        state = PilotState(until=time.monotonic() + 20, microphone="listening")
+        with patch.object(overlay.pilot_entity, "render", wraps=overlay.pilot_entity.render) as draw:
+            overlay.show(20, state=state)
+            wait_for(2)
+            for working, question in ((False, ""), (True, ""), (False, "Click #9 Close?")):
+                state.working, state.question = working, question
+                end = time.monotonic() + 4
+                while not any(call.args[0] == state.status() for call in draw.call_args_list):
+                    if time.monotonic() >= end:
+                        raise RuntimeError(f"Missing Pilot status {state.status()}")
+                    win32gui.PumpWaitingMessages()
+                    time.sleep(.04)
     finally:
         overlay.hide()
         win32gui.DestroyWindow(parent)
@@ -96,7 +155,7 @@ def main():
                 raise RuntimeError("Isolated Pilot test timed out.")
             if win32process.GetExitCodeProcess(process):
                 raise RuntimeError(result.read_text(encoding="utf8") if result.exists() else "Worker failed.")
-            print("Passed: native button read, cursor and status shown, both hidden.")
+            print("Passed native button, editor readback, overwrite guard, cursor and top-centre entity checks.")
     finally:
         user.CloseDesktop(desktop)
 

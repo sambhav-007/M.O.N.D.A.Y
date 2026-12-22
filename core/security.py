@@ -17,7 +17,7 @@ from collections import deque
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.config import ACTION_LOG_PATH, AUTO_EXECUTE_TIER_1, LEGACY_ACTION_LOG_PATH
+from core.config import ACTION_LOG_PATH, LEGACY_ACTION_LOG_PATH
 
 # The audit log is append-only JSON Lines. Each `log_action` opens the file in
 # append mode and writes exactly one line, which is O(1) regardless of how much
@@ -72,6 +72,7 @@ TIER_1_ACTIONS = {
 #   • delete_folder    — agents/computer_agent.py, gated via require_tier2_approval
 #   • send_email       — agents/comms_agent.py, gated via planner confirm_send
 #   • terminate_process— agents/computer_agent.py, gated via require_tier2_approval
+#   • pilot_click      — consequential controls only, revalidated in core/pilot
 # The rest (delete_file, overwrite_file, send_notification, send_whatsapp,
 # execute_shell, submit_form, modify_system_settings, kill_process) have no
 # implementation anywhere in the codebase. Do not cite them as working features.
@@ -86,6 +87,7 @@ TIER_2_ACTIONS = {
     "submit_form",
     "modify_system_settings",
     "terminate_process",
+    "pilot_click",
     "kill_process",
 }
 
@@ -102,6 +104,7 @@ TIER_2_ACTIONS = {
 TIER_2_IMPLEMENTED = {
     "send_email",
     "terminate_process",
+    "pilot_click",
     "delete_folder",
 }
 

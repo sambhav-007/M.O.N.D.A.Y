@@ -1,11 +1,19 @@
 # M.O.N.D.A.Y — Session Handoff
 
-_Last updated: 2026-12-21. Machine: Windows 11 Home, user `sambh`._
+_Last updated: 2026-12-22. Machine: Windows 11 Home, user `sambh`._
 
 > **Read this first.** `MONDAY_TECHNICAL.md` § *Status & Known Limitations* is the
 > authoritative statement of what works and what does not. This file is a running
 > log and parts of it age badly — several items below are struck through because
 > they turned out to be stale or simply wrong.
+
+## December 2026 · Local voice and Notepad
+
+[Voice setup and replay checks](reports/intelligence_upgrade.md#local-voice-and-response-time) supersede the older browser and microphone notes below. Desktop voice uses Vosk previews and a local faster-whisper English model for final commands. Install the weights with `py -3.12 -m voice.whisper_stt --install` on new machines. The microphone panel identifies the active engine. Use the arrow next to Voice for input selection, an eight-second volume check and the end-of-speech pause. Pilot can write the last generated reply into a verified blank Notepad editor. New conversations clear that reply.
+
+## December 2026 · Continuous Pilot voice and confirmations
+
+[Using Pilot](reports/intelligence_upgrade.md#pilot) covers the floating Presence entity, microphone, session lifetime and approval controls. The console sends WebGL frames over the loopback entity socket. Windows composites those frames with a status label in a transparent, click-through overlay. While Pilot is on, commands need no wake word. Consequential clicks use the Tier 2 executor `pilot_click`. A one-time approval rechecks the target before clicking. Declining keeps the list of control numbers intact. Run `py -3.12 -m pytest -q tests/test_pilot.py tests/test_pilot_entity.py tests/test_tier2_gate.py tests/test_voice_ui.py` for the command, approval and microphone checks.
 
 ## December 2026 · Conversation and Windows Pilot
 

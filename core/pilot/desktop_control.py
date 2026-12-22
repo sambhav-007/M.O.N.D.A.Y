@@ -139,9 +139,9 @@ def _glide(x: int, y: int, guard) -> None:
         time.sleep(ms / 1000 / steps)
 
 
-def type_text(text: str, guard) -> None:
+def type_text(text: str, guard, *, multiline=False) -> None:
     """Type any Unicode text with real key events (no clipboard involved).
-    The caller supplies one printable line and a focus guard."""
+    Line breaks require an explicitly verified multiline target and a focus guard."""
 
     class KEYBDINPUT(ctypes.Structure):
         _fields_ = [
@@ -158,18 +158,23 @@ def type_text(text: str, guard) -> None:
     class INPUT(ctypes.Structure):
         _fields_ = [("type", w.DWORD), ("u", _U)]
 
-    if not text.isprintable():
-        raise ValueError("Use a single line of printable text.")
-    units = text.encode("utf-16-le")
-    for i in range(0, len(units), 2):
+    if not (text.replace("\n", "") if multiline else text).isprintable():
+        raise ValueError("Only printable text is supported.")
+    # Batches stay small so a focus change or a stop interrupts long replies.
+    for offset in range(0, len(text), 12):
         guard()
-        CURSOR.update(state="typing", typed=f"{i // 2 + 1} chars")
-        for flags in (0x0004, 0x0004 | 0x0002):
+        segment = text[offset:offset+12].replace("\n", "\r")
+        units = segment.encode("utf-16-le")
+        events = []
+        for i in range(0, len(units), 2):
             code = int.from_bytes(units[i:i+2], "little")
-            inp = INPUT(type=1, u=_U(ki=KEYBDINPUT(0, code, flags, 0, None)))
-            if not _user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)):
-                raise RuntimeError("Windows refused typing.")
-        time.sleep(0.005)
+            for flags in (0x0004, 0x0004 | 0x0002):
+                events.append(INPUT(type=1, u=_U(ki=KEYBDINPUT(0, code, flags, 0, None))))
+        batch = (INPUT * len(events))(*events)
+        if _user32.SendInput(len(batch), batch, ctypes.sizeof(INPUT)) != len(batch):
+            raise RuntimeError("Typing stopped. Check the text before retrying.")
+        CURSOR.update(state="typing", typed=f"{offset + len(segment)} chars")
+        time.sleep(.012)
 
 
 def _ours(hwnd: int) -> bool:
@@ -293,6 +298,8 @@ class _El(NamedTuple):
     w: int = 0  # size, for the numbered tag drawn in its corner
     h: int = 0
     automation_id: str = ""
+    runtime_id: tuple = ()
+    parent_tab: str = ""
 
 
 # A window is read in ONE cached UI Automation call (only the controls a screen
@@ -303,7 +310,15 @@ class _El(NamedTuple):
 _CACHE: dict[int, tuple[float, list[_El]]] = {}
 _TTL_S = 15
 # Name, ControlType, BoundingRectangle, IsOffscreen, IsPassword, LocalizedControlType
-_PROPS = (30005, 30003, 30001, 30022, 30019, 30004, 30011)
+_PROPS = (30000, 30005, 30003, 30001, 30022, 30019, 30004, 30011)
+
+
+def _runtime_id(element):
+    # Read the cached UIA runtime ID without another cross-process call per item.
+    try:
+        return tuple(int(n) for n in element.GetCachedPropertyValue(30000))
+    except Exception:
+        return ()
 
 
 def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]:
@@ -332,9 +347,9 @@ def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]
     els: list[_El] = []
     web: list[_El] = []  # a browser's web page: its links come before tabs and toolbars
     try:  # a window closing mid-read raises a COM error: keep what was read
-        stack = [(win.Element.BuildUpdatedCache(req), False)]
+        stack = [(win.Element.BuildUpdatedCache(req), False, "")]
         while stack and len(els) + len(web) < 400:
-            e, in_page = stack.pop()
+            e, in_page, parent_tab = stack.pop()
             kind = U.ControlTypeNames.get(e.CachedControlType, "")
             r = e.CachedBoundingRectangle
             on_screen = (
@@ -371,6 +386,8 @@ def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]
                     r.right - r.left,
                     r.bottom - r.top,
                     e.CachedAutomationId or "",
+                    _runtime_id(e),
+                    parent_tab,
                 )
                 if not name or not (into and into[-1].name == name and into[-1].x == el.x and into[-1].y == el.y):
                     into.append(el)
@@ -381,7 +398,7 @@ def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]
             kids = e.GetCachedChildren()
             if kids:  # reversed onto the stack, so children come out in page order
                 stack += [
-                    (kids.GetElement(i), in_page)
+                    (kids.GetElement(i), in_page, name if kind == "TabItemControl" else parent_tab)
                     for i in range(kids.Length - 1, -1, -1)
                 ]
     except Exception:  # noqa: BLE001, S110 - partial is better than nothing

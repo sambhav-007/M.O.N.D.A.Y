@@ -17,7 +17,13 @@ The launcher reserves port 8000 on loopback or chooses another available port wh
 
 ## Pilot
 
-Select **PILOT**, type `/pilot on` or say “Pilot mode”. An amber pointer follows the real mouse. A status bar shows each step while Pilot is working. A Pilot command refreshes the five-minute idle timeout. **Move the mouse yourself or press Escape twice within a second to interrupt a run.** Use `/stop` in the same conversation or say “Pilot off” to exit.
+Select **PILOT**, type `/pilot on` or, with Voice already on, say “Monday, Pilot mode.” The desktop console starts Voice if needed and listens without a wake word. The transparent 3D entity at the top center follows the microphone, task and confirmation states. An amber pointer follows the real mouse. **Move the mouse yourself or press Escape twice within a second to interrupt a run.** Say “Pilot off” or click **PILOT ON** to exit. Click **Voice** to mute while keeping Pilot available for typed commands.
+
+Pilot uses a second Three.js camera on the live Presence scene. It draws a subset of the particles and links for clarity at small sizes. The local `/agent/pilot/entity` WebSocket requests up to 24 transparent 192 × 192 frames per second while Pilot is active. These frames contain only the rendered entity. Windows draws the status separately, keeps the overlay above other apps and lets clicks pass through. A native rotating particle field takes over if WebGL is unavailable or the browser stops sending frames.
+
+The console reports microphone state to `/agent/pilot/status` on changes and every 25 seconds. This endpoint requires the same session cookie, conversation ID and active Pilot token. It cannot start Pilot. Closing the page asks the server to release the session and cancel a pending Pilot click. If disconnected, the server expires Pilot after five minutes without an update or a Pilot command.
+
+For a consequential control such as **Close**, Monday asks “Do you wish to continue?” and shows the control and its tab or window. Say **yes** or **no**, type a reply or use the buttons in either view. Approval applies to one click request. Pilot rechecks the window identity, title, control, containing tab when available and position before input. A replacement Pilot request cancels the pending click. A declined click leaves the numbered list usable. A changed or missing target requires another **show controls**. Password fields, credential controls and restricted system windows stay blocked.
 
 | Example | Result to expect |
 |---|---|
@@ -30,7 +36,7 @@ Select **PILOT**, type `/pilot on` or say “Pilot mode”. An amber pointer fol
 | /pilot guide find the search box in Chrome | Uses the local model to suggest a numbered control and point to it. Decide whether to click. |
 | Move cursor to 420 300 | Moves to a visible monitor coordinate. Coordinate clicks are unsupported. |
 
-Pilot operates on the interactive Windows desktop. It can start Calculator and Notepad. Open other applications yourself first. Pilot requires stable, visible Windows accessibility information. Unsupported controls, focus changes, ambiguous names, covering windows and changing coordinates can stop a run. Use Calculator's Standard mode. Calculator verification expects English display text and decimal points. The checks for sensitive labels, passwords and system consoles are conservative and incomplete. Monitor the pointer, use non-sensitive windows and handle payments, publishing and destructive operations yourself. A click receipt establishes input only. Calculator and the blank Notepad workflow also check the result.
+Pilot operates on the interactive Windows desktop. It can start Calculator and Notepad. Open other applications yourself first. Pilot requires stable, visible Windows accessibility information. Unsupported controls, focus changes, ambiguous names, covering windows and changing coordinates can stop a run. Use Calculator's Standard mode. Calculator verification expects English display text and decimal points. The checks for sensitive labels, passwords and system consoles are conservative and incomplete. Review the exact target before approving. Keep private information out of the window and mute the microphone when others are speaking. A click receipt establishes input only. Calculator and the blank Notepad workflow also check the result.
 
 ## Conversations and workflows
 
@@ -52,7 +58,7 @@ Use [the example configuration](../.env.example) for switches. Process variables
 | `MONDAY_INTELLIGENCE=off` | Disables the added conversation heuristics and workflow dispatch. |
 | `MONDAY_PILOT=off` | Disables Pilot separately. It requires explicit activation when enabled. |
 | `MONDAY_LLM=off` | Disables local model calls. The configured Ollama host must be loopback. |
-| `MONDAY_LLM_MODEL`, `MONDAY_ANSWER_MODEL`, `MONDAY_PREWARM=on` | Set installed selection and answer models or warm the default model at startup. |
+| `MONDAY_LLM_MODEL`, `MONDAY_ANSWER_MODEL`, `MONDAY_PREWARM=on` | Choose installed models. The desktop preloads the answer model and installed local speech models by default. Set `MONDAY_PREWARM=off` to skip both. |
 | `MONDAY_VISION_MODEL`, `MONDAY_EMBED_MODEL` | Optional exact local tags for screenshot analysis or hybrid document retrieval. Neither is downloaded automatically. |
 | `MONDAY_WEB=off` | Disables the added web research path and online skills marked as such. This is not a firewall for browser voice recognition or third-party apps. |
 | `MONDAY_GMAIL_DRAFTS=on` | Allows the ordinary email composer to create a remote Gmail draft when credentials are configured. Document workflows use local drafts. |
@@ -76,3 +82,36 @@ py -3.12 -m reports.intelligence_eval --model llama3.2:3b --model llama3.1:8b
 - **Launcher check passed.** The desktop application started in test mode while another listener occupied the requested port. The listener was still reachable afterwards.
 - **Development measurements.** On the SQLite comparison, the 3B prompt fell from 3,828 tokens to 173 with the first tool-free prompt and 81 with the final comparison prompt. Both installed models selected the text path on seven writing cases. On the eighth case, the raw 3B router chose the date for a battery question. The full planner handles this request with a measured battery workflow before model selection. Fifty warm repeats per path gave p95 of 16 ms for the clock routing decision and 828 ms for a complete short structured rewrite. These timings exclude UI, speech and handler execution.
 - **Remaining evaluation.** The 80 local answer samples showed occasional factual and wording errors. The final comparison check produced distinct mechanisms and examples for four pairs, but the 3B model still mischaracterized the default PostgreSQL architecture. Table checks enforce structure and reject repeated mechanisms. They do not verify facts. The plan's human-rated quality thresholds, broad web-source accuracy, real app input across different Windows configurations, hosted quality and costs remain unverified. No general capability to automate arbitrary applications is claimed.
+
+## Local voice and response time
+
+Open the app with `py -3.12 app.py`. Background loading does not open a microphone. Voice is off until you select it. The console reports **Local** after receiving an audio frame. One console owns the microphone at a time. It sends partial and final text over loopback and keeps audio in memory. Executed commands follow the usual conversation and audit settings. Browser recognition is a separate Shift-click option and may use a network service.
+
+The [OpenUltron desktop implementation](https://github.com/codeWithNitish01/OpenUltron/blob/ecba272097ad8c88c69c57ab8f876f6ad1618f75/src/ultron/ultron_desktop.py) uses two local faster-whisper models. Monday keeps Vosk for rapid wake previews when installed and uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) for completed English commands. It decodes the original audio with CPU int8 inference, a five-candidate beam search, speech filtering and vocabulary hints. If the hinted transcript introduces Pilot and the preliminary decoder did not hear Pilot, Monday checks the audio again without hints. Unresolved conflicts cannot trigger Pilot. Voice mode and push-to-talk share this logic. No raw audio is written to the workspace.
+
+After installing the dependencies, run `py -3.12 -m voice.whisper_stt --install` once. It verifies the pinned [English base model](https://huggingface.co/Systran/faster-whisper-base.en) files and skips matching local files. No download occurs during recognition. Use `MONDAY_WHISPER_MODEL` to specify an existing compatible local model directory. `MONDAY_STT=vosk` selects the lighter Vosk-only option. Vosk is also used if Whisper is missing or fails to load. Once Voice starts, the microphone panel and console show which engine is active.
+
+Use the arrow beside **Voice** to select a microphone, check its level or change the pause. Turn off Voice and choose **Test phrase** to check how the selected input transcribes “Monday, Pilot mode” without dispatching a command. **Test volume** measures sound levels only and ends after eight seconds. Closing the dialog stops it early. Input selection and pause are stored in this browser for the current local address. An explicit selection overrides `MONDAY_MIC_DEVICE`. Select **Default microphone** to use the configured device or Windows default again. An unavailable selection must be replaced manually. The browser speech service uses its own device settings.
+
+The input adapter requests 16 kHz mono first. On devices that require their native sample rate it converts frames to mono and resamples with SciPy outside the audio callback. A failed driver produces a visible error. Changing the driver entry for the same physical microphone can help. The picker shows the driver's default rate. A simulated 8 kHz replay preserved the wake word but distorted some Notepad requests. Prefer a 16 kHz or higher input where available.
+
+The default input uses 40 ms frames, a 400 ms lead-in and 440 ms of quiet to finish speech. For slower dictation try `MONDAY_VOICE_SILENCE_MS=700`. Shorter settings respond sooner but can split a sentence at a pause. The allowed range is 280–1100 ms. A continuous utterance is limited to 20 seconds. The local English model can mistake names, accents and short phrases. The wake word does not verify the speaker.
+
+For the Notepad workflow, enable Pilot and leave one blank Notepad editor available. Ask “Monday, write a few lines about AI”, then “Monday, write this in Notepad”. The second turn bypasses generation and uses the last successful model reply from this conversation. Pilot can open Notepad if needed. It refuses a populated editor or ambiguous controls, checks the text after insertion and never saves the document. The limit is 4,000 characters. An existing session can be cleared with `/new`.
+
+### Checks on Windows
+
+Run `py -3.12 -m reports.pilot_smoke` with pywin32 installed to check UI Automation and overlays. The isolated desktop worker writes multiline Unicode into a native test editor, checks readback and verifies that a second write is blocked. It binds focus to the test worker, suppresses pointer movement and keyboard injection, and checks the top-center entity placement, click-through behavior and status transitions. This does not cover Windows 11 Notepad tab behavior.
+
+Run `py -3.12 -m reports.voice_smoke` with a local model, Node.js and pytest installed. The script synthesizes 22 phrases with each English Windows SAPI voice at three rates, decodes them and runs the console's actual wake logic without sending commands. In the original Vosk-only baseline on David and Zira, 72 of 72 wake examples activated, 0 of 60 control examples activated, and all six Notepad follow-ups produced the intended request. The median endpoint delay was 440 ms of audio after the last frame above 100 RMS. These synthetic samples do not measure human recognition accuracy, device capture latency or real room noise.
+
+Run `py -3.12 -m reports.voice_accuracy` to compare Vosk and Whisper on identical synthetic utterances. On this machine, 24 phrases spoken by two English Windows voices at three rates produced 144 recordings. The comparison ignores capitalization and punctuation, and normalizes “5”/“five”, “A I”/“AI” and “You Tube”/“YouTube”. It measures transcripts before browser command corrections.
+
+| Local decoder | Exact transcripts | Exact Pilot requests | Pilot substitutions on 30 similar-sounding controls | Median final frame processing |
+|---|---:|---:|---:|---:|
+| Vosk | 116/144 | 27/30 | 0 | 28 ms |
+| Vosk preview and Whisper final | 143/144 | 30/30 | 0 | 868 ms |
+
+The remaining error was “read” for “write” in a fast synthetic writing request. The recognizer has no rule that converts “violet” into “Pilot”. The extra CPU time occurs after end-of-speech detection. These recordings do not measure accuracy on a particular speaker or microphone.
+
+On this Windows machine, a private local `llama3.2:3b` request for “write few lines about ai” took 8.60 s on a cold run, including 6.15 s of model loading. After background loading, a separate run took 1.51 s to finish and 0.78 s to first token. A repeat took 0.91 s. These are individual planner timings excluding microphone, speech playback and desktop input. Startup, GPU contention, context and answer length affect them. MONDAY asks Ollama to keep the active model loaded for 15 minutes. A request during loading can still wait.

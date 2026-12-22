@@ -10,6 +10,7 @@ scikit-learn>=1.4.0
 # pandas/_libs/index.*.pyd. 2.3.3 is the floor mlxtend requires.
 pandas>=2.3.3,<3.0
 numpy>=1.26.0
+scipy>=1.11.0         # Resample device-native microphone audio for local speech
 
 # ── Association Rule Mining (Apriori & FP-Growth) ────────────────────────────
 mlxtend>=0.23.0
@@ -93,12 +94,12 @@ PyYAML>=6.0           # Reads cassettes back in tests/test_cassette_hygiene.py
 # attaches to a *running* Outlook rather than launching one, which is what made
 # a single contact lookup take 181 seconds when this was first installed.
 pyttsx3>=2.99         # Windows SAPI5 voices — the dependable floor, not the good one
+faster-whisper>=1.2.1,<2  # Install command weights with py -3.12 -m voice.whisper_stt --install
 vosk>=0.3.45          # Offline STT. Needs a model too, ~40 MB, NOT committed:
                       #   https://alphacephei.com/vosk/models
                       #   vosk-model-small-en-us-0.15 → models/vosk-model-small-en-us
                       # or point MONDAY_VOSK_MODEL somewhere else.
-                      # Optional microphone capture for real meeting recording.
-                      # sounddevice>=0.5.0
+sounddevice>=0.5.0    # Continuous local microphone streaming
                     # Optional offline screen OCR. Requires the Tesseract executable on PATH.
                     # pytesseract>=0.3.13
 #

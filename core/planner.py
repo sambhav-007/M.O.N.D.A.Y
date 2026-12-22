@@ -287,6 +287,7 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
         self._tier2_executors: Dict[str, Any] = {
             "terminate_process": self._exec_terminate_process,
             "delete_folder": self._exec_delete_folder,
+            "pilot_click": self._exec_pilot_click,
         }
 
         # Boot-up System Context Scanner
@@ -298,10 +299,12 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
         self.classifier = get_trained_classifier()
         self.rl_bandit = EpsilonGreedyBandit(epsilon=0.05, seed=42)
         from core.providers import switch
-        if switch("MONDAY_PREWARM") and switch("MONDAY_LLM", True):
+        if switch("MONDAY_PREWARM"):
             import threading
-            threading.Thread(target=self.router.llm.choose, args=("Say ready.",),
-                             kwargs={"direct_answer": True}, daemon=True).start()
+            from voice import stt
+            threading.Thread(target=stt.prewarm, name="monday-voice-prewarm", daemon=True).start()
+            if switch("MONDAY_LLM", True):
+                threading.Thread(target=self.router.llm.prewarm, name="monday-prewarm", daemon=True).start()
         print("✓ Master Planner Ready.")
 
     def system_boot_scan(self) -> Dict[str, Any]:
@@ -400,10 +403,18 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
 
         # Pilot is an explicit desktop control surface, never a model tool.
         state = self.conversation.pilot
-        if pilot.accepts(cmd, state) and not any(k in cmd.lower() for k in PROHIBITED_KEYWORDS):
-            if self.pending_clarification and cmd.lower() not in pilot._OFF:
+        pending = self.pending_clarification or {}
+        pilot_request = pilot.accepts(cmd, state) and not any(k in cmd.lower() for k in PROHIBITED_KEYWORDS)
+        if pending.get("executor") == "pilot_click":
+            if not pilot_request:
+                return self._resolve_clarification(cmd)
+            # A replacement desktop command supersedes the unconfirmed click.
+            self._resolve_clarification("no")
+        if pilot_request:
+            if self.pending_clarification and not pilot.is_exit(cmd):
                 return envelope(cmd, workflows.fail("Resolve the pending prompt before using Pilot."))
-            return pilot.handle(state, cmd, emit)
+            return pilot.handle(state, cmd, emit, answer=self.conversation.last_answer,
+                                approval=self.require_tier2_approval)
 
         # Step 0: Auto-Memory Extraction & Context Pre-fetching
         mode = self.conversation
@@ -708,6 +719,10 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
             f"something else instead. Nothing was sent or run."
         )
 
+    def _exec_pilot_click(self, snapshot):
+        return pilot.handle(self.conversation.pilot, "approved click", _event_sink(None),
+                            approved_click=snapshot)["execution_result"]
+
     def _resolve_clarification(self, user_response: str) -> Dict[str, Any]:
         """Resumes a paused task using the user's answer.
 
@@ -923,6 +938,7 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
             ),
             data={
                 "intent": decision.stage,
+                "action": "Answer in chat",
                 "generated": True,
                 "host": "remote" if decision.stage == "remote_answer" else "local",
                 "model": decision.model,

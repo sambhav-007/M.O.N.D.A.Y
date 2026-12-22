@@ -256,7 +256,7 @@ class LlmStage:
         #: Set once a call has returned, which is the only proof the weights are
         #: loaded. Drives the first-call timeout — see `FIRST_CALL_TIMEOUT`.
         self._names = set()
-        self._model_is_warm = False
+        self._warm_model = None
         self._probe_time = 0.0
         self._last_call = 0.0
 
@@ -327,6 +327,24 @@ class LlmStage:
         self._available, self._unavailable_reason = True, ""
         return True
 
+    def prewarm(self):
+        """Load installed local weights without generating or logging a turn."""
+        if not self.available():
+            return False
+        model = os.getenv("MONDAY_ANSWER_MODEL") or self.model
+        if model != self.model and model not in self._names:
+            return False
+        try:
+            import ollama
+
+            client = ollama.Client(host=self.host, timeout=FIRST_CALL_TIMEOUT, trust_env=False)
+            client.generate(model=model, prompt="", keep_alive="15m")
+        except Exception:
+            return False  # The next user request still gets the cold-start timeout.
+        self._last_call = time.monotonic()
+        self._warm_model = model
+        return True
+
     @property
     def unavailable_reason(self) -> str:
         """Why the stage declined, for the routing decision to carry.
@@ -373,17 +391,13 @@ class LlmStage:
             return None
 
         # The first call loads the weights; the rest are answered by a resident
-        # model. Ollama's own `keep_alive` (5 minutes by default) is what keeps
+        # model. Ollama's own `keep_alive` (15 minutes here) is what keeps
         # it resident, so a session of ordinary use pays this once.
         if cancelled():
             return None
-        warm = self._model_is_warm and time.monotonic() - self._last_call < 270
-        timeout = CHOOSE_TIMEOUT if warm else FIRST_CALL_TIMEOUT
-
         try:
             import ollama
 
-            client = ollama.Client(host=self.host, timeout=timeout, trust_env=False)
             tools = [] if direct_answer else self._tools
             if tools and dialogue.enabled():
                 tools = dialogue.shortlist(tools, command)
@@ -404,7 +418,10 @@ class LlmStage:
             if selected_model != self.model and selected_model not in self._names:
                 self._unavailable_reason = "answer model is not installed locally"
                 return None
-            call = dict(model=selected_model, messages=messages, tools=tools,
+            warm = self._warm_model == selected_model and time.monotonic() - self._last_call < 840
+            timeout = CHOOSE_TIMEOUT if warm else FIRST_CALL_TIMEOUT
+            client = ollama.Client(host=self.host, timeout=timeout, trust_env=False)
+            call = dict(model=selected_model, messages=messages, tools=tools, keep_alive="15m",
                         options={"temperature": 0.0, "num_predict": 1152 if writing else 256})
             metric("tools", len(tools))
             if fmt:
@@ -422,7 +439,7 @@ class LlmStage:
                 if checked or not on_token:
                     metric("first_token_ms")
                 self._last_call = time.monotonic()
-                self._model_is_warm = True
+                self._warm_model = selected_model
                 for name in ("prompt_eval_count", "eval_count", "load_duration"):
                     value = _field(response, name)
                     if isinstance(value, int):
@@ -447,7 +464,7 @@ class LlmStage:
                     messages[-1] = {"role": "user", "content": command + "\nPlease retry. " + str(exc)}
         except Exception as exc:
             metric("inference_error", type(exc).__name__)
-            self._model_is_warm = False
+            self._warm_model = None
             self._unavailable_reason = type(exc).__name__
             return None
 

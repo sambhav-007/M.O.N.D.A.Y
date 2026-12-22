@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Decimal
 import re
+import secrets
 import sys
 import threading
 import time
@@ -16,7 +17,8 @@ from . import commands
 _LOCK = threading.Lock()
 _MODE = re.compile(r"^(?:/pilot|(?:enable |start |turn on |enter )?(?:pilot|cursor) mode|pilot)(?=$|[.,:! ]+)[.,:! ]*", re.I)
 _OFF = {"pilot off", "exit pilot", "exit pilot mode", "stop pilot", "stop pilot mode",
-        "turn off pilot mode", "disable pilot mode", "cursor off", "cursor mode off", "/pilot off"}
+        "pilot mode off", "turn off pilot", "turn off pilot mode", "disable pilot", "disable pilot mode",
+        "cursor off", "cursor mode off", "/pilot off"}
 _RISK = re.compile(
     r"\b(delete|remove|erase|format|uninstall|install|send|post|publish|submit|buy|pay|purchase|order|"
     r"transfer|empty recycle|reset|sign out|log ?out|shut ?down|restart|turn off|allow|grant|accept|agree|"
@@ -29,7 +31,7 @@ _CALC_NAMES = dict(zip("0123456789", "zero one two three four five six seven eig
 _CALC_NAMES.update({"+":"plus", "-":"minus", "*":"multiply by", "/":"divide by", "=":"equals", "C":"clear"})
 _BLOCKED = {"powershell.exe", "cmd.exe", "pwsh.exe", "windowsterminal.exe", "conhost.exe",
             "regedit.exe", "credentialuibroker.exe", "taskmgr.exe", "consent.exe", "mmc.exe"}
-_HELP = ("Pilot ready. Try “open Calculator and add 12 and 30”, “show controls in Notepad”, "
+_HELP = ("Pilot ready. Speak directly without saying Monday. Try “open Calculator and add 12 and 30”, “show controls in Notepad”, "
          "“point at #2”, “click #2”, “scroll down” or “move cursor to 420 300”. "
          "Move the mouse or press Esc twice to interrupt. Say “pilot off” to exit.")
 
@@ -40,6 +42,24 @@ class PilotState:
     window: tuple | None = None
     controls: list = field(default_factory=list)
     title: str = ""
+    token: str = ""
+    microphone: str = "off"
+    working: bool = False
+    question: str = ""
+    last_voice_update: float = 0
+    # One latest WebGL image from this console. Never queued or persisted.
+    entity_frame: tuple[float, bytes] | None = field(default=None, repr=False, compare=False)
+
+    def status(self):
+        if self.working:
+            return "Working"
+        if self.question:
+            return "Confirm · " + self.question
+        if self.last_voice_update and time.monotonic() - self.last_voice_update > 75:
+            return "Voice disconnected"
+        return {"listening": "Listening", "starting": "Starting microphone",
+                "speaking": "Speaking", "hearing": "Listening · speech detected",
+                "off": "Microphone off", "error": "Microphone unavailable"}.get(self.microphone, "Ready")
 
     @property
     def active(self):
@@ -113,47 +133,153 @@ def _calculator(desktop, state, job, emit):
     raise RuntimeError("I pressed the Calculator buttons but couldn't verify the display. Check the window.")
 
 
-def _select(items, target, previous):
-    spoken = re.fullmatch(r"(?:number |control |#\s*)(\d{1,3})", _digits(target), re.I)
+def _number(target, previous):
+    value = _digits(re.sub(r"(?<=[a-z])-(?=[a-z])", " ", target.lower()))
+    spoken = re.fullmatch(r"(?:number |control |#\s*|hash )(\d{1,3})", value)
     if spoken:
-        target = "#" + spoken[1]
-    if re.fullmatch(r"#\d{1,3}", target):
-        index = int(target[1:]) - 1
-        if not 0 <= index < len(previous) or previous[index] not in items:
-            raise ValueError("That number is missing or has moved. Ask to show controls again.")
-        return previous[index]
+        return int(spoken[1])
+    if previous and re.fullmatch(r"\d{1,3}", value):
+        return int(value)
+    return None
+
+
+def _identity(item):
+    return (item.type, item.name, item.automation_id, bool(item.password),
+            tuple(getattr(item, "runtime_id", ())), getattr(item, "parent_tab", ""))
+
+
+def _position(item):
+    return tuple(getattr(item, key, 0) for key in ("x", "y", "w", "h"))
+
+
+def _select(items, target, previous):
+    number = _number(target, previous)
+    if number is not None:
+        if 1 <= number <= len(previous):
+            old = previous[number - 1]
+            if old in items:
+                return old
+            if getattr(old, "runtime_id", ()):
+                matches = [e for e in items if _identity(e) == _identity(old)]
+                if len(matches) == 1:
+                    return matches[0]
+        raise ValueError("That number is missing or has moved. Ask to show controls again.")
     matches = [e for e in items if e.name.casefold() == target.strip('"').casefold()]
     if len(matches) != 1:
         raise ValueError("I need one exact visible name or number. Say “show controls”.")
     return matches[0]
 
 
-def _safe(item):
+class ReviewClick(ValueError):
+    def __init__(self, item, verb, number):
+        super().__init__("A sensitive click needs approval.")
+        self.item, self.verb, self.number = item, verb, number
+
+
+def _safe(item, *, click="", number=None):
     label = re.sub(r"(?<=[a-z])(?=[A-Z])|[_-]+", " ", item.name + " " + item.automation_id)
-    if item.password or _RISK.search(label) or _RISK.search(item.name):
-        raise ValueError("Please complete sensitive or consequential controls yourself. I did not click.")
+    if item.password or re.search(r"\b(?:password|passcode|pin|otp|security code)\b", label, re.I):
+        raise ValueError("Enter sensitive credentials yourself. I did not click.")
+    if _RISK.search(label) or _RISK.search(item.name):
+        if click and item.name:
+            raise ReviewClick(item, click, number)
+        raise ValueError("Please complete sensitive text entry yourself.")
 
 
-def _run(desktop, state, text, emit):
+def _request_click(state, request, command, approval):
+    item = request.item
+    reference = f" #{request.number}" if request.number else ""
+    action = request.verb.capitalize() + reference
+    tab = getattr(item, "parent_tab", "")
+    label = " ".join(item.name.split())[:90]
+    target = f"“{label}” in {' '.join((tab or state.title or state.window[-1]).split())[:100]}"
+    snapshot = dict(window=state.window, title=state.title, token=state.token, verb=request.verb,
+                    identity=_identity(item), position=_position(item))
+    result = approval(action, target, "pilot_click", {"snapshot": snapshot}, command,
+                      question="Do you wish to continue? Say yes or no.")
+    if result.get("awaiting_tier2_approval"):
+        result["message"] = f"{action} · {target}\nDo you wish to continue? Say yes or no."
+        result["speech"] = f"{action}, {target}. Do you wish to continue?"
+        state.question = f"{action} {label[:20]}" + (f" · {tab[:30]}" if tab else "") + "?"
+    return result
+
+
+def _approved_click(desktop, state, snapshot):
+    if state.token != snapshot["token"] or state.window != snapshot["window"]:
+        raise ValueError("The Pilot target changed. Ask to show controls again.")
+    window = desktop.attach("", previous=state.window)
+    if window != snapshot["window"] or desktop.title != snapshot["title"] or window[-1] in _BLOCKED:
+        raise ValueError("The window changed. Nothing was clicked. Ask to show controls again.")
+    matches = [e for e in desktop.controls() if _identity(e) == snapshot["identity"]
+               and _position(e) == snapshot["position"] and not e.password]
+    if len(matches) != 1:
+        raise ValueError("The control changed. Nothing was clicked. Ask to show controls again.")
+    item = matches[0]
+    if not state.active or cancelled():
+        raise ValueError("Pilot stopped. Nothing was clicked.")
+    desktop.point(item, click=True, double=snapshot["verb"] == "double click", right=snapshot["verb"] == "right click")
+    return f"Clicked {item.name}.", "approved desktop click"
+
+
+_TO_NOTEPAD = re.compile(
+    r"^(?:please |now |can you |could you )*(?:write|type|put|copy|paste|insert|add|transfer) "
+    r"(?:(?:this|that|it|the above)(?: (?:one|text|answer|response|reply|paragraph|content|code))?|"
+    r"(?:your |the )?(?:last |previous |above )?(?:answer|response|reply|text|paragraph|content|code)) "
+    r"(?:in|to|into|on) (?:the |windows )?note\s*pad(?: please)?[?.!]*$", re.I)
+
+
+def _note_text(answer):
+    """Use displayed content only. Treat code, markup and action-like text as inert data."""
+    text = answer.strip().replace("\r\n", "\n").replace("\r", "\n")
+    if not text:
+        raise ValueError("There's no previous answer in this conversation. Ask me to write something first.")
+    if len(text) > 4000:
+        raise ValueError("The reply exceeds the 4,000-character Notepad limit. Ask me to shorten it first.")
+    lines, code = [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith("\x60\x60\x60"):
+            code = not code
+            continue
+        if not code:
+            line = re.sub(r"^#{1,6}\s+", "", line)
+            line = re.sub(r"\*\*(.+?)\*\*|\x60([^\x60]+)\x60", lambda m: m[1] or m[2], line)
+        lines.append(line)
+    return "\n".join(lines).strip("\n").expandtabs(4)
+
+
+def _write_note(desktop, state, value, emit):
+    if not value.strip() or len(value) > 4000 or not value.replace("\n", "").isprintable():
+        raise ValueError("Choose ordinary text up to 4,000 characters.")
+    if re.search(r"\b(?:password|secret|card number|pin code)\b", value, re.I):
+        raise ValueError("Enter sensitive information yourself.")
+    state.controls.clear()
+    state.window = desktop.attach("notepad", launch=True)
+    if state.window[-1] != "notepad.exe":
+        raise RuntimeError("I couldn't verify the Notepad window.")
+    emit("progress", {"step": "Checking for a blank Notepad tab"})
+    for _ in range(12):
+        editors = [e for e in desktop.controls() if e.type in {"Edit", "Document"} and not e.password]
+        if editors:
+            break
+        time.sleep(.08)
+    if len(editors) != 1:
+        raise ValueError("Open a blank Notepad tab and close any search bars first.")
+    _safe(editors[0])
+    emit("progress", {"step": "Writing and checking the text in Notepad"})
+    desktop.write_blank(editors[0], value)
+    return f"Wrote {len(value)} characters in Notepad and verified the text. The tab is unsaved.", "Notepad text verified"
+
+
+def _run(desktop, state, text, emit, *, answer=""):
+    if _TO_NOTEPAD.fullmatch(text):
+        return _write_note(desktop, state, _note_text(answer), emit)
     job = arithmetic(text)
     if job:
         return _calculator(desktop, state, job, emit)
     note = re.fullmatch(r'(?:open|start) (?:the )?notepad (?:and |then |and then )?type (.{1,500})', text, re.I)
     if note:
         value = note[1].strip().strip('"')
-        if not value or not value.isprintable() or re.search(r"password|secret|card number|pin code", value, re.I):
-            raise ValueError("Choose a single line of ordinary text. Enter secrets yourself.")
-        state.controls.clear()
-        state.window = desktop.attach("notepad", launch=True)
-        if state.window[-1] != "notepad.exe":
-            raise RuntimeError("I couldn't verify the Notepad window.")
-        emit("progress", {"step": "Looking for a blank Notepad document"})
-        editors = [e for e in desktop.controls() if e.type in {"Edit", "Document"} and not e.password]
-        if len(editors) != 1:
-            raise ValueError("Open a blank Notepad tab and close any search bars first.")
-        _safe(editors[0])
-        desktop.write_blank(editors[0], value)
-        return f"Notepad shows {len(value)} typed characters. The tab is unsaved.", "Notepad text verified"
+        return _write_note(desktop, state, value, emit)
     xy = re.fullmatch(r"(?:move (?:the )?(?:cursor|mouse)|point) (?:to |at )?(-?\d{1,5})[, ]+(-?\d{1,5})", text, re.I)
     if xy:
         x, y = map(int, xy.groups())
@@ -185,7 +311,9 @@ def _run(desktop, state, text, emit):
     if action.lower() in {"show controls", "list controls", "what can i click", "inspect", "read screen", "look"}:
         state.controls = controls[:80]
         state.title = desktop.title
-        rows = [f"#{i}  {e.name[:76] or '(unnamed)'} ({e.type})" for i, e in enumerate(state.controls, 1)]
+        rows = [f"#{i}  {e.name[:76] or '(unnamed)'} ({e.type})"
+                + (f" · {e.parent_tab[:60]}" if getattr(e, "parent_tab", "") else "")
+                for i, e in enumerate(state.controls, 1)]
         if not rows:
             raise ValueError("Windows exposed no accessible controls in that window.")
         return f"{desktop.title}\n" + "\n".join(rows), f"{len(rows)} accessible controls"
@@ -211,7 +339,11 @@ def _run(desktop, state, text, emit):
         raise ValueError("Try “show controls in Calculator” or “point at #2”.")
     target = typing[2] if typing else match[3]
     item = _select(controls, target, state.controls)
-    _safe(item)
+    verb = ""
+    if match and match[2].lower() == "click":
+        verb = ((match[1] or "").lower() + " click").strip()
+        state.title = desktop.title
+    _safe(item, click=verb, number=_number(target, state.controls))
     if typing:
         if item.type not in {"Edit", "ComboBox", "Document"} or re.search(r"password|secret|card number|pin code", typing[1], re.I):
             raise ValueError("Choose a regular text field. Enter secrets yourself.")
@@ -224,9 +356,13 @@ def _run(desktop, state, text, emit):
     return f"{'Clicked' if click else 'Pointed at'} {item.name or item.type}.", "mouse input"
 
 
+def is_exit(command):
+    return command.lower().strip().rstrip(".!?") in _OFF
+
+
 def accepts(command, state):
     text = command.lower().strip().rstrip(".!?")
-    return bool(_MODE.match(text) or text in _OFF or (state.active and (
+    return bool(_TO_NOTEPAD.fullmatch(text) or _MODE.match(text) or text in _OFF or (state.active and (
         arithmetic(text) or re.match(r"^(?:please |now )*(?:(?:double |right )?click |move (?:the )?(?:mouse|cursor)|"
                                      r"point |hover over |type |press |scroll |show controls|list controls|"
                                      r"what can i click|inspect$|guide |find control |open notepad and type |open (?:calculator|notepad)$)", text))))
@@ -234,56 +370,84 @@ def accepts(command, state):
 
 def deactivate(state):
     state.until = 0
+    state.question = state.token = ""
+    state.microphone = "off"
+    state.last_voice_update = 0
+    state.entity_frame = None
     state.window = None
+    state.title = ""
     state.controls.clear()
     if sys.platform == "win32":
-        from . import pilot_cursor
-        pilot_cursor.hide()
+        from .windows import overlay
+        overlay.hide(state=state)
 
 
-def handle(state, command, emit):
+def handle(state, command, emit, *, answer="", approval=None, approved_click=None):
     from core.sessions import envelope
     def reply(result):
         result["pilot_active"] = state.active
         result["skill"] = "pilot"
+        if _TO_NOTEPAD.fullmatch(_MODE.sub("", command.strip())):
+            result["action"] = "Write previous answer in Notepad"
+        else:
+            result["action"] = "Windows Pilot"
         return envelope(command, result, "pilot")
     if sys.platform != "win32" or not switch("MONDAY_PILOT", True):
         return reply(AgentResult.failed("Pilot requires Windows and MONDAY_PILOT enabled.", error="PILOT_OFF").as_dict())
+    if approved_click is not None and (not state.active or state.token != approved_click["token"]):
+        return reply(AgentResult.failed("Pilot expired. Nothing was clicked.", error="STALE_APPROVAL").as_dict())
+    if not state.active and _TO_NOTEPAD.fullmatch(command.strip()):
+        return reply(AgentResult.failed(
+            "Pilot is off. Say “Pilot mode, write this in Notepad” to use the previous reply.",
+            error="PILOT_REQUIRED").as_dict())
     if not _LOCK.acquire(blocking=False):
         return reply(AgentResult.failed("Another Pilot request is running. Use /stop.", error="PILOT_BUSY").as_dict())
+    audit_action, audit_tier = ("pilot_click", 2) if approved_click is not None else ("pilot", 1)
     try:
         from .windows import Desktop, overlay
         text = command.strip().rstrip(".!?")
         if not state.active:
+            state.token = secrets.token_hex(16)
+            state.microphone = "off"
+            state.last_voice_update = 0
+            state.entity_frame = None
+            state.question = ""
             state.window = None
             state.controls.clear()
         action = _MODE.sub("", text).strip()
         action = re.sub(r"^(?:please |now )+", "", action, flags=re.I)
         if text.lower() in _OFF or action.lower() in {"off", "stop", "exit"}:
-            state.until = 0
-            state.window = None
-            state.controls.clear()
-            overlay.hide()
+            deactivate(state)
             message, detail = "Pilot off.", "overlay disabled"
         else:
             state.until = time.monotonic() + commands.IDLE_S
-            overlay.show(commands.IDLE_S)
-            if not action or action.lower() in {"on", "help", "start"}:
+            overlay.show(commands.IDLE_S, state=state)
+            if approved_click is not None:
+                with Desktop() as desktop:
+                    message, detail = _approved_click(desktop, state, approved_click)
+            elif not action or action.lower() in {"on", "help", "start"}:
                 message, detail = _HELP, "Pilot enabled"
             else:
                 emit("progress", {"step": "Pilot · move the mouse or press Esc twice to stop"})
                 with Desktop() as desktop:
-                    message, detail = _run(desktop, state, action, emit)
-        log_action("pilot", detail, 1, "success", "pilot")
+                    message, detail = _run(desktop, state, action, emit, answer=answer)
+        log_action(audit_action, detail, audit_tier, "success", "pilot")
         return reply(AgentResult.ok(message, evidence=SystemQuery(source="Windows Pilot", detail=detail),
-                                    data={"speech": message.splitlines()[0][:170]}).as_dict())
+                                    data={"speech": ("Pilot ready." if detail == "Pilot enabled"
+                                                     else message.splitlines()[0][:170])}).as_dict())
+    except ReviewClick as request:
+        if approval is None:
+            return reply(AgentResult.failed("This click needs confirmation in the desktop console.",
+                                            error="PILOT_APPROVAL_REQUIRED").as_dict())
+        return reply(_request_click(state, request, command, approval))
     except Exception as exc:
-        state.controls.clear()
+        # A failed request does not invalidate the user's numbered list. _select
+        # always rechecks each target against a fresh snapshot before use.
         if isinstance(exc, ImportError):
             state.until = 0
         if cancelled() or "pressed Esc" in str(exc) or "moved the mouse" in str(exc):
             deactivate(state)
-        log_action("pilot", type(exc).__name__, 1, "stopped", "pilot")
+        log_action(audit_action, type(exc).__name__, audit_tier, "stopped", "pilot")
         if isinstance(exc, ImportError):
             message = "Install the Windows Pilot dependencies from requirements.txt."
         elif isinstance(exc, (RuntimeError, ValueError)):

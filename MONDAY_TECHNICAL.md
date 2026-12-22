@@ -135,10 +135,8 @@ M.O.N.D.A.Y. features a **Python + WebGL Native Desktop Application Shell (`app.
 - **Frameless OS Window**: Borderless window execution (`frameless=True`) with native JavaScript bridge (`DesktopWindowApi`) supporting `✕` close, `—` minimize, and `Esc` keyboard shortcut.
 - **Dual Presentation Modes**:
   - **Presence Mode** (Default): Fullscreen 3D WebGL Living Entity with zero app chrome. Entity states (`idle`, `listening`, `thinking`, `speaking`) are communicated 100% visually through an audio-reactive particle field and GLSL Fresnel rim lighting shader. Push-to-talk via Spacebar.
-- **Voice — wake word, always-on listening, barge-in**: turn on **Live** (button, or `Ctrl+L`) and say **"Monday, what's the time"**. It keeps listening between commands, acts only on speech addressed to it, and **stops talking the moment you talk over it** — the way Gemini and ChatGPT voice mode behave. All browser-native (Web Speech API); no extra dependency, no network beyond what the recogniser itself uses.
-  - Interim recognition results are what make the interruption feel immediate — waiting for a final result is far too late.
-  - It ignores its own voice coming back through the microphone, so it does not cut itself off mid-reply.
-  - **What it says is not what it prints.** [`core/speech.py`](core/speech.py) derives a short spoken form once, for every surface; the UI reads `execution_result.speech`. Before this, a whole scraped search result was read aloud to the end.
+  - **Voice** runs one local microphone stream per server. Click Voice or press `Ctrl+L`, then wait for `VOICE: LOCAL`. Begin a command with “Monday” or “Hey Monday”. Interim recognition shows a preview and can interrupt speech. Only a final transcript can run a command. A comparison against recent output reduces speaker echo. Use headphones if the microphone picks up replies.
+  - [Spoken replies](core/speech.py) use the shorter `execution_result.speech`. For suitable streamed local answers the console can speak the first complete sentence before the remaining text arrives.
   - **Console Mode**: Full developer diagnostic console with real-time multi-agent execution logs and command input. Toggleable via `Ctrl+``.
 - **Multi-Turn Clarification Engine (`pending_clarification`)**: Interactive task pausing, candidate disambiguation, SQLite memory caching, and task resumption. Also carries the Tier-2 approval turn — see below.
 - **Tier-2 Approval Gate (PRD §9)**: Irreversible actions stop and ask before executing, quoting the ETA predicted by Component 2.2 (*"Est. 12s — approve?"*). Approval only ever comes from an explicit confirming reply; there is no flag a client can set to skip it.
@@ -292,7 +290,9 @@ advertise features the system lacks.
 | `POST` | `/agent/voice/train` | Train the voice profile from the reference audio |
 | `POST` | `/agent/voice/toggle` | Enable/disable spoken replies |
 | `POST` | `/agent/voice/speak` | Speak a phrase |
-| `GET` | `/agent/voice/listen` | Listen on the microphone |
+| `GET` | `/agent/voice/devices` | List local input devices and their drivers without starting capture. |
+| `GET` | `/agent/voice/listen` | One local utterance by default. Explicit `engine=google` sends a recording online. |
+| `WebSocket` | `/agent/voice/live` | Same-origin loopback stream. Send `start` for defaults or JSON with `command` (`start` or `test`), an optional input `device` key and a `pause` in milliseconds. Test mode only reports volume and finishes after eight seconds. Disconnect to release the microphone. |
 | `GET` | `/agent/proactive` | Proactive suggestions |
 | `GET` | `/agent/history` | Action audit log |
 
@@ -371,7 +371,7 @@ ones.
 | Test suite | Run `py -3.12 -m pytest tests/ -q` for the offline regression suite; network tests are opt-in. Tests are designed to avoid external side effects — see `tests/test_no_side_effects.py` |
 | Real-utterance routing | 35.2% of 11,180 MASSIVE utterances reach a skill; reaching a skill does not establish that it is the correct skill. The curated negative-set refusal score is 100% (8/8) — see [`reports/scoreboard.md`](reports/scoreboard.md) |
 | Offline start | The UI has no external dependency. Tailwind, three.js and its six add-ons, and both font families are vendored in `ui/vendor/` and served from `/vendor`; re-fetch with `py -3.12 -m ui.vendor.fetch_vendor --write` |
-| Voice | Wake word, always-on listening and barge-in, browser-side. **Backend speech and offline transcription** via `voice/tts.py` (Piper → pyttsx3) and `voice/stt.py` (Vosk on raw PCM, no FFmpeg). Both report which engine did the work. The backend is silent by default — the UI speaks — and `cli.py` turns it on |
+| Voice | [Local recognition](voice/live.py) uses 16 kHz mono PCM. Vosk provides interim text when installed. [Whisper](voice/whisper_stt.py) decodes final commands using CPU inference, speech detection and a desktop vocabulary prompt. The browser handles the wake phrase and spoken playback. Shift-click Voice to select browser recognition, which may use a remote service. See [setup and limitations](reports/intelligence_upgrade.md#local-voice-and-response-time). |
 | Result contract | `core/contracts.py` — a handler may only claim success if it carries evidence of what it did. All 11 agents route through it |
 | Skill router | `core/router.py` — patterns → classifier → optional local model → optional remote answer. Unsupported or low-confidence requests are not dispatched. **The substring chain is gone**: `_dispatch_to_agent` was ~520 lines and is now a concise pipeline. Routing accuracy 1.000 (123/123) in the recorded evaluation — [`reports/routing_evidence.md`](reports/routing_evidence.md) |
 | News and share prices | `latest_news` reads Google News RSS — top headlines or any topic — and reports the publisher beside each one; it does not summarise articles it has not read. `stock_price` resolves a company name to a ticker through Yahoo's search endpoint (people type "ifci", the quote endpoint wants `IFCI.NS`) and returns the price with its move against the previous close. Both need the network and say so when they cannot reach it |
