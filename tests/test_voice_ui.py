@@ -608,3 +608,40 @@ def test_pilot_off_restores_wake_word_when_voice_was_already_active():
         Voice.processOfflineTranscript('Monday, what time is it');
         console.log(JSON.stringify([commands, Voice.live, Voice.awake]));
     ''') == [["show controls", "what time is it"], True, False]
+
+
+def test_pilot_spoken_names_and_short_answers_survive_the_choice_prompt():
+    assert _run_js(r"""
+        const IDLE_CAPTION = '';
+        const commands = [];
+        Voice.live = Voice.recognizing = true;
+        Voice.setPilot(true);
+        Voice.run = text => commands.push(text);
+        Voice.processOfflineTranscript('Settings');
+        Voice.processOfflineTranscript('click on Next');
+        Voice.expectReply({pending_clarification:true, pilot_choice:true});
+        Voice.speak('Which Next do you mean? Left or right?');
+        Voice.stopSpeaking();
+        Voice.processOfflineTranscript('Which Next do you mean? Left or right?');
+        Voice.processOfflineTranscript('right');
+        console.log(JSON.stringify(commands));
+    """) == ["Settings", "click on Next", "right"]
+
+
+def test_pilot_new_tab_and_close_this_tab_are_distinct_voice_turns():
+    assert _run_js(r"""
+        const IDLE_CAPTION = '';
+        const commands = [];
+        Voice.live = Voice.recognizing = true;
+        Voice.run = text => commands.push(text);
+        Voice.setPilot(true);
+        Voice.processOfflineTranscript('open new tab');
+        Voice.speak('Opened a new tab.');
+        Voice.stopSpeaking();
+        Voice.processOfflineTranscript('close this tab');
+        Voice.expectReply({awaiting_tier2_approval:true});
+        Voice.speak('Close the tab New Tab? Do you wish to continue?');
+        Voice.stopSpeaking();
+        Voice.processOfflineTranscript('yes');
+        console.log(JSON.stringify(commands));
+    """) == ["open new tab", "close this tab", "yes"]

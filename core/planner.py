@@ -386,6 +386,12 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
         # before the multi-turn check. A pending confirmation stays armed: asking
         # what the options are must not silently drop a Tier-2 prompt, nor count
         # as an answer to it.
+        if (cmd.lower().rstrip(".!?") in {"menu", "help"} and self.conversation.pilot.active
+                and not self.pending_clarification):
+            direct = pilot.handle(self.conversation.pilot, cmd, emit, implicit=True,
+                                  approval=self.require_tier2_approval)
+            if direct is not None:
+                return direct
         if is_help_request(cmd):
             result = {"success": True, "intent": "help_menu", "message": build_help_text()}
             if self.pending_clarification is not None:
@@ -404,7 +410,8 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
         # Pilot is an explicit desktop control surface, never a model tool.
         state = self.conversation.pilot
         pending = self.pending_clarification or {}
-        pilot_request = pilot.accepts(cmd, state) and not any(k in cmd.lower() for k in PROHIBITED_KEYWORDS)
+        eligible = not any(k in cmd.lower() for k in PROHIBITED_KEYWORDS)
+        pilot_request = eligible and pilot.accepts(cmd, state)
         if pending.get("executor") == "pilot_click":
             if not pilot_request:
                 return self._resolve_clarification(cmd)
@@ -415,6 +422,11 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
                 return envelope(cmd, workflows.fail("Resolve the pending prompt before using Pilot."))
             return pilot.handle(state, cmd, emit, answer=self.conversation.last_answer,
                                 approval=self.require_tier2_approval)
+
+        if eligible and not pending and pilot.possible_label(cmd, state):
+            direct = pilot.handle(state, cmd, emit, implicit=True, approval=self.require_tier2_approval)
+            if direct is not None:
+                return direct
 
         # Step 0: Auto-Memory Extraction & Context Pre-fetching
         mode = self.conversation

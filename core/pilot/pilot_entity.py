@@ -56,6 +56,8 @@ def _native_frame(status, now):
 
 def _label(status, step):
     main, _, detail = status.partition(" · ")
+    if main == "Choose":
+        return "WHICH ONE?", detail, "#83ece6"
     if main == "Confirm":
         return "CONFIRM   YES / NO", detail, "#ffca77"
     if main == "Working":

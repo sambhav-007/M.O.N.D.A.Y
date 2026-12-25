@@ -31,6 +31,35 @@ def identity(hwnd):
     return (hwnd, pid.value, process.create_time(), process.name().lower())
 
 
+def _launch(name):
+    """Open only known Windows apps. Spoken text never becomes a shell command."""
+    root = Path(os.environ["SystemRoot"])
+    system = {"calculator": root / "System32" / "calc.exe",
+              "notepad": root / "System32" / "notepad.exe", "file explorer": root / "explorer.exe"}
+    if name == "settings":
+        os.startfile("ms-settings:")
+        return
+    if name in system:
+        subprocess.Popen([str(system[name])])
+        return
+    import winreg
+    binary = {"chrome": "chrome.exe", "edge": "msedge.exe",
+              "firefox": "firefox.exe", "vs code": "Code.exe"}.get(name)
+    if binary:
+        key = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{binary}"
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, key) as app:
+                    value, _ = winreg.QueryValueEx(app, None)
+                path = Path(os.path.expandvars(value.strip('"')))
+                if path.is_absolute() and path.name.lower() == binary.lower() and path.is_file():
+                    subprocess.Popen([str(path)])
+                    return
+            except OSError:
+                continue
+    raise ValueError(f"Please open {name} and repeat the action.")
+
+
 class Desktop:
     def __enter__(self):
         self.dpi = u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -79,13 +108,30 @@ class Desktop:
             if not hwnd or u32.GetAncestor(hwnd, 2) != self.window[0]:
                 raise RuntimeError("Another window is covering the target.")
 
+    def peek(self, blocked):
+        """Inspect a possible short label without focusing another app during chat."""
+        hwnd = dc._front()
+        if not hwnd or dc._ours(hwnd):
+            return None, []
+        target = identity(hwnd)
+        if target[-1] in blocked:
+            return None, []
+        win = auto.ControlFromHandle(hwnd)
+        return target, [e for e in dc._snapshot(win, fresh=True, unnamed=True)
+                        if not e.password and e.type != "Heading" and e.w > 0 and e.h > 0]
+
+    def check_target(self, previous):
+        self.guard()
+        front = u32.GetForegroundWindow()
+        if front and front != previous[0] and not dc._ours(front):
+            raise ValueError("The active window changed. Please repeat the button name.")
+
     def attach(self, name="", previous=None, launch=False):
         self.guard()
         name = name.lower().strip()
         hwnd = previous[0] if previous else dc.app_window(name) if name else dc._front()
-        if not hwnd and launch and name in {"calculator", "notepad"}:
-            binary = "calc.exe" if name == "calculator" else "notepad.exe"
-            subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "System32" / binary)])
+        if not hwnd and launch:
+            _launch(name)
             for _ in range(50):
                 time.sleep(.1)
                 self.guard()
@@ -93,10 +139,10 @@ class Desktop:
                 if hwnd:
                     break
         if not hwnd or dc._ours(hwnd):
-            raise RuntimeError("Open the target app first, then name it in Pilot.")
+            raise RuntimeError("I couldn’t find the target window. Bring the app to the front and repeat the action.")
         actual = identity(hwnd)
         if previous and previous != actual:
-            raise RuntimeError("That window changed. List its controls again.")
+            raise RuntimeError("That window changed. Please repeat the button name.")
         if name == "calculator" and actual[-1] not in {"calculatorapp.exe", "calculator.exe", "applicationframehost.exe"}:
             raise RuntimeError("I couldn't verify the Windows Calculator window.")
         if not dc.focus(hwnd):
@@ -111,6 +157,24 @@ class Desktop:
         self.guard()
         return [e for e in dc._snapshot(self.win, fresh=True, unnamed=True)
                 if not e.password and e.type != "Heading" and e.w > 0 and e.h > 0]
+
+    def tab_strip(self):
+        self.guard()
+        return dc._tab_strip(self.win)
+
+    def window_closed(self):
+        return not u32.IsWindow(self.window[0])
+
+    def change_tab(self, button, *, opening):
+        """Prefer the exact native control. Use a browser shortcut only before any invocation."""
+        self.guard()
+        dc.CURSOR.update(verb="Open" if opening else "Close", label="tab")
+        pattern = auto.ButtonControl(element=button).GetInvokePattern() if button is not None else None
+        if pattern:
+            self.guard()
+            pattern.Invoke(waitTime=0)
+        else:
+            self.press("ctrl+t" if opening else "ctrl+w")
 
     def text(self):
         self.guard()
@@ -189,6 +253,30 @@ class Desktop:
                 time.sleep(.08)
             raise RuntimeError("I sent the text but couldn't verify it. Check the tab before retrying.")
 
+    def type_focused(self, value):
+        """Type only while the same editable control in the target window owns focus."""
+        focus = auto.GetFocusedControl()
+        if (not focus or focus.IsPassword or focus.ControlTypeName not in
+                {"EditControl", "DocumentControl", "ComboBoxControl"}):
+            raise RuntimeError("Click the text field first or tell me its name.")
+        # Web content can be hosted by a renderer in another process.
+        if focus.ProcessId != self.window[1]:
+            top = focus.GetTopLevelControl()
+            if not top or top.NativeWindowHandle != self.window[0]:
+                raise RuntimeError("The focused field belongs to another application.")
+        from . import _safe
+        _safe(dc._El(focus.Name or "", focus.ControlTypeName.removesuffix("Control"),
+                     0, 0, focus.IsPassword, automation_id=focus.AutomationId or ""))
+
+        def check():
+            self.guard()
+            if not focus.HasKeyboardFocus or focus.IsPassword:
+                raise RuntimeError("The text field changed. Typing stopped.")
+
+        dc.type_text(value, check)
+
     def press(self, key):
         self.guard()
+        if key == "escape":
+            self.stop.quiet_until = time.time() + .5
         dc.press(key)

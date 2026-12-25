@@ -42,6 +42,7 @@ def test_wrong_preview_cannot_override_an_independently_confirmed_command():
     ("Pilot mode.", "Violet mode.", "", ""),
     ("Pilot likes to paint.", "Violet likes to paint.", "violet likes to paint", "Violet likes to paint"),
     ("Monday enable Pilot mode.", "Monday, private mode.", "monday violet mode", ""),
+    ("Open Pilot mode.", "Open violet mode.", "open violent mode", ""),
 ])
 def test_conflicts_do_not_activate_pilot(hinted, neutral, preview, expected):
     assert whisper_stt.command(model(hinted, neutral), AUDIO, preview) == expected

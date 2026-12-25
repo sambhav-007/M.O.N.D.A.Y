@@ -75,9 +75,11 @@ Pilot · Windows AI cursor
    pilot mode or /pilot on  show the cursor and listen without a wake word
    open Calculator and add 12 and 30
    open Notepad and type Hello   requires a blank tab
-   show controls in Notepad · point at #2 · click #2
-   guide find the search box   suggest a control locally
-   click number two         confirm sensitive clicks with yes or no
+   Settings · click on Downloads · tap the Search icon
+   open a new tab · close this tab   confirm a close with yes or no
+   the one on the right     choose between matching buttons
+   click Search then type hello
+   click Close              confirm sensitive clicks with yes or no
    pilot off                exit (move mouse or Esc twice to stop)
 
 Conversation

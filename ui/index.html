@@ -671,6 +671,7 @@
       pilot: false,
       pilotStartedVoice: false,
       waitingApproval: false,
+      choosingControl: false,
       lastEcho: '',
       echoUntil: 0,
       hearingTimer: null,
@@ -820,6 +821,9 @@
       // Proper acoustic echo cancellation is the real answer; comparing against
       // what we are currently saying is the cheap one that works here.
       isEcho(text) {
+        // The user may repeat a tab name or a direction from the choice prompt.
+        if (this.choosingControl && !this.speaking && !/\b(?:or|which)\b/i.test(text)
+            && text.trim().split(/\s+/).length <= 5) return false;
         const recent = this.lastSpoken || (Date.now() < this.echoUntil ? this.lastEcho : '');
         if (!recent) return false;
         const said = recent.toLowerCase().replace(/[^a-z0-9 ]/g, '');
@@ -910,7 +914,7 @@
         this.disarm();
         if (after === '') { this.arm(); return; }
         const command = after ?? text;
-        if (this.pilot && !this.waitingApproval && (typeof approvalId === 'undefined' || !approvalId) && /^(yes|yeah|no|okay|ok|confirm|approve)$/i.test(command)) {
+        if (this.pilot && !this.waitingApproval && !this.choosingControl && (typeof approvalId === 'undefined' || !approvalId) && /^(yes|yeah|no|okay|ok|confirm|approve)$/i.test(command)) {
           this.idle();
           return;
         }
@@ -1261,7 +1265,7 @@
         this.pilotStatus();
         if (this.pilot && this.live && !this.awaitingReply) {
           setEntityMode('listening');
-          this.caption('Pilot is listening. Speak directly or say “Pilot off”.');
+          this.caption('Pilot is listening. Say a button name or “click on Settings”.');
           return;
         }
         if (this.awaitingReply && this.live) {
@@ -1276,6 +1280,7 @@
 
       expectReply(result) {
         this.waitingApproval = !!result?.awaiting_tier2_approval;
+        this.choosingControl = !!result?.pilot_choice;
         this.awaitingReply = Boolean(result && (
           result.pending_clarification === true
           || result.awaiting_tier2_approval === true
