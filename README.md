@@ -11,18 +11,22 @@
 
 ## Try Pilot and conversation
 
-Run `py -3.12 app.py` after [installing the dependencies](#install-on-windows). On Windows, select **PILOT** or, with Voice already on, say “Monday, Pilot mode.” Pilot starts the microphone and listens continuously. When the floating 3D entity says **Listening**, speak directly. Try “Open Calculator and add twelve and thirty,” then “Now multiply seven by eight.”
+Run `py -3.12 app.py` after [installing the dependencies](#install-on-windows). On Windows, select **PILOT** or, with Voice already on, say “Monday, Pilot mode.” Pilot starts the microphone and listens continuously. When the floating 3D entity says **Listening**, say a visible button name like “Settings” or “Click on Downloads.” Pilot looks in the active window automatically. If several controls match, answer with a tab name or a position like “the one on the right.”
 
-The same WebGL entity you see in Presence mode floats at the top center of your screen. It contracts while listening and expands while speaking. A label shows the current task or confirmation. You can click through it. For a sensitive click such as **Close**, check the named target, then say **yes** or **no** or use the buttons in the app. If you decline, you can still use the previous control numbers. If the target has changed, say “show controls” again.
+The same WebGL entity you see in Presence mode floats at the top center of your screen. It contracts while listening and expands while speaking. A label shows the current task or confirmation. You can click through it. For a sensitive click such as **Close**, check the named target, then say **yes** or **no** or use the buttons in the app. Pilot also asks before using an uncertain match. If the window changes, repeat the button name.
 
 Pilot moves the **real pointer**. Move the mouse yourself or press Escape twice during a run to interrupt. Click **Voice** to mute the microphone. Say **Pilot off** or click **PILOT ON** to exit. Voice returns to wake-word mode if it was already on, and turns off if Pilot started it.
 
 | Try this | What happens |
 |---|---|
-| `show controls in Notepad` followed by `point at #2` | Pilot reads visible Windows controls and highlights one. You can say “click number two”. |
+| “Search” or “Click on the Search button” | Clicks a matching visible control in the active Windows app. |
+| “Open a new tab” or “Open a new tab in Chrome” | Opens a browser tab and checks that the new tab is selected. |
+| “Close this tab” | Names the current browser tab and asks for confirmation. Say “yes” to close it or “no” to keep it open. |
+| “Click Search then type hello” | Clicks Search, then types into a focused text field. Leaves submission to you. |
+| “Open Calculator and add twelve and thirty” | Clicks the Calculator buttons and reads back the result. |
 | With Pilot on, ask “Write a few lines about AI” and then “Write this in Notepad” | Uses the last generated answer in this conversation. Pilot checks for one blank editor, writes plain text, checks the result and leaves the tab unsaved. |
 | `/pilot open Notepad and type "Hello from Monday"` | Checks for one blank editor and verifies the text. Leaves the tab unsaved. |
-| `/pilot guide find the search box in Chrome` | A local model suggests a numbered target in an open browser. Clicking requires your command. |
+| `/pilot guide find the search box in Chrome` | A local model suggests a visible control in an open browser. Pilot points at it and tells you its name. |
 | `/ask Compare SQLite and PostgreSQL in a two-row table` | Uses an installed local model. Follow up with “Which one should I use for a small app?” |
 | `/brief` or `remind me to call Sam in 20 minutes` | Reads local calendar entries and timers, or saves a reminder. Keep MONDAY running for alerts. |
 | `/models`, `/private on`, `/memories`, `/forget <key>`, `/new` | Checks model status or manages the conversation and saved facts. |

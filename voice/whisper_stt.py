@@ -121,7 +121,7 @@ def recognize(model, audio, *, hints=HINTS):
     return text.rstrip(" .!?")
 
 
-_PILOT = re.compile(r"^(?:(?:hey|hi|ok(?:ay)?|hello) )?(?:monday )?(?:(?:turn on|enable|enter|start) )?pilot\b")
+_PILOT = re.compile(r"^(?:(?:hey|hi|ok(?:ay)?|hello) )?(?:monday )?(?:(?:turn on|enable|enter|start|open) )?pilot\b")
 
 
 def _words(text):

@@ -178,7 +178,7 @@ def type_text(text: str, guard, *, multiline=False) -> None:
 
 
 def _ours(hwnd: int) -> bool:
-    """MONDAY's own window: the HUD (titled "MONDAY"), or the orb, pill and cursor
+    """MONDAY's own window: the HUD (titled "MONDAY"), or the entity and cursor
     (this process)."""
     pid = w.DWORD()
     _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -295,22 +295,19 @@ class _El(NamedTuple):
     x: int  # screen point to click (centre of the control)
     y: int
     password: bool
-    w: int = 0  # size, for the numbered tag drawn in its corner
+    w: int = 0  # dimensions for target revalidation
     h: int = 0
     automation_id: str = ""
     runtime_id: tuple = ()
     parent_tab: str = ""
 
 
-# A window is read in ONE cached UI Automation call (only the controls a screen
-# reader can reach, only what's on screen) instead of one COM call per node:
-# 3.3 s -> 0.1 s on a Facebook page. Reused for 15 s.
-# ponytail: positions can go stale if the window moves within those 15 s; a name
-# that isn't found, or a numbered item that moved, triggers a fresh read.
+# One UI Automation cache request reads a window. Pilot always sets
+# fresh=True when selecting targets and again just before clicking.
 _CACHE: dict[int, tuple[float, list[_El]]] = {}
 _TTL_S = 15
 # Name, ControlType, BoundingRectangle, IsOffscreen, IsPassword, LocalizedControlType
-_PROPS = (30000, 30005, 30003, 30001, 30022, 30019, 30004, 30011)
+_PROPS = (30000, 30005, 30003, 30001, 30022, 30019, 30004, 30011, 30013)
 
 
 def _runtime_id(element):
@@ -321,9 +318,67 @@ def _runtime_id(element):
         return ()
 
 
+def _tab_strip(win):
+    """Read the native tab strip, ignoring tabs and buttons inside web documents."""
+    from uiautomation import uiautomation as U
+    from .tabs import Strip
+
+    iu = U._AutomationClient.instance().IUIAutomation
+    req = iu.CreateCacheRequest()
+    selected_prop = U.PropertyId.SelectionItemIsSelectedProperty
+    for prop in (30000, 30003, 30005, 30001, 30022, 30012, selected_prop):
+        req.AddProperty(prop)
+    req.TreeScope = 7
+    req.TreeFilter = iu.RawViewCondition
+    box = win.BoundingRectangle
+    ids, active, add, close = set(), {}, [], {}
+    active_center = None
+    stack = [(win.Element.BuildUpdatedCache(req), None)]
+    while stack:
+        element, parent_tab = stack.pop()
+        kind = element.CachedControlType
+        if kind == U.ControlType.DocumentControl:
+            continue
+        if kind == U.ControlType.TabItemControl:
+            parent_tab = _runtime_id(element)
+            if parent_tab:
+                ids.add(parent_tab)
+                if element.GetCachedPropertyValue(selected_prop) and not element.CachedIsOffscreen:
+                    # Chrome appends a changing memory estimate to the spoken title.
+                    active[parent_tab] = re.sub(r" - Memory usage - [\d.,]+\s*[KMGT]?B$", "",
+                                                element.CachedName or "", flags=re.I)
+                    r = element.CachedBoundingRectangle
+                    active_center = ((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+        elif kind == U.ControlType.ButtonControl and not element.CachedIsOffscreen:
+            name = (element.CachedName or "").split("(")[0].strip().casefold()
+            cls = element.CachedClassName
+            if parent_tab in active and (cls == "TabCloseButton" or name in {"close", "close tab"}):
+                close[parent_tab] = element
+            elif not parent_tab and (name == "new tab" or cls == "NewTabButton"):
+                r = element.CachedBoundingRectangle
+                if (r.right > r.left and r.bottom > r.top
+                        and box.left <= (r.left + r.right) // 2 < box.right
+                        and box.top <= (r.top + r.bottom) // 2 < box.bottom):
+                    add.append((element, (r.left + r.right) // 2, (r.top + r.bottom) // 2))
+        children = element.GetCachedChildren()
+        if children:
+            stack.extend((children.GetElement(i), parent_tab) for i in range(children.Length))
+    current = next(iter(active)) if len(active) == 1 else None
+    # Chromium exposes both its horizontal and vertical New Tab buttons, even
+    # with one strip hidden. Use only a button aligned with the selected tab.
+    new = None
+    if current and active_center:
+        x, y = active_center
+        aligned = [e for e, cx, cy in add if min(abs(cx - x), abs(cy - y)) <= 8]
+        if len(aligned) == 1:
+            new = aligned[0]
+    return Strip(frozenset(ids), current, active.get(current, ""),
+                 new, close.get(current))
+
+
 def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]:
     """The window's items, page first. *unnamed* also keeps clickable controls with no
-    name (icon buttons) for the marks drawn on a screenshot; that read isn't cached."""
+    name so Pilot can check their automation IDs. That read is never cached."""
     from uiautomation import uiautomation as U
 
     hwnd, now = win.NativeWindowHandle, time.monotonic()
@@ -342,7 +397,7 @@ def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]
     # Edge calls a long page's far-down links "not offscreen": keep what's in the window.
     box = win.BoundingRectangle
     # A browser's page itself isn't a target: clicking its middle hits whatever is
-    # there, and as item #1 a small model took it for "the first result".
+    # there, even if the user asked for an entirely different link.
     browser = win.ClassName == "Chrome_WidgetWin_1"
     els: list[_El] = []
     web: list[_El] = []  # a browser's web page: its links come before tabs and toolbars
@@ -360,6 +415,9 @@ def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]
             )
             in_page = in_page or (kind == "DocumentControl" and on_screen)
             name, local = e.CachedName or "", e.CachedLocalizedControlType or ""
+            if not name and kind in {"ButtonControl", "SplitButtonControl", "MenuItemControl"}:
+                # Screen readers often get icon labels through UIA HelpText.
+                name = (e.CachedHelpText or "").strip()[:120]
             if (
                 not name
                 and kind == "GroupControl"

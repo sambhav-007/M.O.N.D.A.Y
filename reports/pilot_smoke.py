@@ -37,6 +37,7 @@ def verify(name):
 
     # Use the real UI Automation patterns while isolating the mouse and keyboard.
     from unittest.mock import Mock, patch
+    from core import pilot
     from core.pilot.windows import Desktop
 
     hwnd = win32gui.CreateWindow("EDIT", "", win32con.WS_VISIBLE | win32con.WS_CHILD | win32con.ES_MULTILINE,
@@ -47,6 +48,18 @@ def verify(name):
     adapter = Desktop()
     adapter.point = Mock()
     adapter.guard = Mock()
+    adapter.win = auto.ControlFromHandle(parent)
+    adapter.title = "Pilot test"
+    window = (parent, os.getpid(), 0, "demo.exe")
+    adapter.attach = Mock(return_value=window)
+    adapter.peek = Mock(return_value=(window, buttons))
+    adapter.check_target = Mock()
+    state = pilot.PilotState(until=time.monotonic() + 20)
+    pilot._try_label(adapter, state, "Find")
+    pilot._run(adapter, state, "click on the Find button", Mock())
+    if (adapter.point.call_count != 2 or any(call.args[0].name != "Find" or not call.kwargs["click"]
+                                            for call in adapter.point.call_args_list)):
+        raise RuntimeError("Pilot did not resolve the named button from live Windows controls.")
     text = "Monday can type multiple lines.\nSecond line with café and 日本語."
     # GetFocusedControl normally queries the active desktop. Bind this isolated
     # worker to its thread's own focused HWND instead.
@@ -110,7 +123,7 @@ def verify(name):
         with patch.object(overlay.pilot_entity, "render", wraps=overlay.pilot_entity.render) as draw:
             overlay.show(20, state=state)
             wait_for(2)
-            for working, question in ((False, ""), (True, ""), (False, "Click #9 Close?")):
+            for working, question in ((False, ""), (True, ""), (False, "Click Close?")):
                 state.working, state.question = working, question
                 end = time.monotonic() + 4
                 while not any(call.args[0] == state.status() for call in draw.call_args_list):
@@ -155,7 +168,7 @@ def main():
                 raise RuntimeError("Isolated Pilot test timed out.")
             if win32process.GetExitCodeProcess(process):
                 raise RuntimeError(result.read_text(encoding="utf8") if result.exists() else "Worker failed.")
-            print("Passed native button, editor readback, overwrite guard, cursor and top-centre entity checks.")
+            print("Passed named native button, editor readback, overwrite guard, cursor and top-centre entity checks.")
     finally:
         user.CloseDesktop(desktop)
 

@@ -13,7 +13,9 @@ _Last updated: 2026-12-22. Machine: Windows 11 Home, user `sambh`._
 
 ## December 2026 · Continuous Pilot voice and confirmations
 
-[Using Pilot](reports/intelligence_upgrade.md#pilot) covers the floating Presence entity, microphone, session lifetime and approval controls. The console sends WebGL frames over the loopback entity socket. Windows composites those frames with a status label in a transparent, click-through overlay. While Pilot is on, commands need no wake word. Consequential clicks use the Tier 2 executor `pilot_click`. A one-time approval rechecks the target before clicking. Declining keeps the list of control numbers intact. Run `py -3.12 -m pytest -q tests/test_pilot.py tests/test_pilot_entity.py tests/test_tier2_gate.py tests/test_voice_ui.py` for the command, approval and microphone checks.
+[Using Pilot](reports/intelligence_upgrade.md#pilot) covers the floating Presence entity, microphone, session lifetime and approval controls. The console sends WebGL frames over the loopback entity socket. Windows composites those frames with a status label in a transparent, click-through overlay. While Pilot is on, commands need no wake word. Consequential clicks use the Tier 2 executor `pilot_click`. A one-time approval rechecks the target before clicking.
+
+Say “Settings” or “click on Downloads” directly. The planner checks the current Windows accessibility tree. Matching in `core/pilot/targets.py` uses labels, control types and tab context. If several controls match, answer by name or location. `core/pilot/pilot_mode.py` runs explicit sequences and can ask a local model for a control suggestion. Uncertain clicks require approval. Run `py -3.12 -m reports.pilot_smoke` to check button matching on a separate Windows desktop without real pointer input. Run `py -3.12 -m pytest -q tests/test_pilot.py tests/test_pilot_entity.py tests/test_tier2_gate.py tests/test_voice_ui.py` for the command, approval and microphone checks.
 
 ## December 2026 · Conversation and Windows Pilot
 

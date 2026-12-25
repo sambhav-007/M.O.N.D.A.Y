@@ -23,20 +23,26 @@ Pilot uses a second Three.js camera on the live Presence scene. It draws a subse
 
 The console reports microphone state to `/agent/pilot/status` on changes and every 25 seconds. This endpoint requires the same session cookie, conversation ID and active Pilot token. It cannot start Pilot. Closing the page asks the server to release the session and cancel a pending Pilot click. If disconnected, the server expires Pilot after five minutes without an update or a Pilot command.
 
-For a consequential control such as **Close**, Monday asks “Do you wish to continue?” and shows the control and its tab or window. Say **yes** or **no**, type a reply or use the buttons in either view. Approval applies to one click request. Pilot rechecks the window identity, title, control, containing tab when available and position before input. A replacement Pilot request cancels the pending click. A declined click leaves the numbered list usable. A changed or missing target requires another **show controls**. Password fields, credential controls and restricted system windows stay blocked.
+Say the name you see in the active window, for example “Settings” or “Downloads”. Pilot reads the visible Windows accessibility tree when you speak. No setup command or screen labels are needed. You can also specify a control type, an app or a position. If two buttons have the same name, reply with the tab name, “the one on the right” or “cancel”. Choices expire after 45 seconds.
+
+For a consequential control such as **Close**, Monday asks “Do you wish to continue?” and shows the control and its tab or window. Say **yes** or **no**, type a reply or use the buttons in either view. Approval applies to one click request. Pilot rechecks the window identity, title, control, containing tab when available and position before input. A replacement Pilot request cancels the pending click. If the target changes, repeat its name. A close transcription or a local model suggestion also requires confirmation. When a sequence needs clarification or approval, Pilot stops there. Give the remaining steps separately. Password fields, credential controls and restricted system windows stay blocked.
 
 | Example | Result to expect |
 |---|---|
 | Pilot mode. Add twelve and thirty. | Opens or focuses Windows Calculator. Clicks Clear, 1, 2, +, 3, 0 and =. Reports 42 only after reading it from the display. |
 | Now multiply 7 by 8. | Repeats the operation with 7 × 8 and checks for 56. |
 | Open Notepad and type "Hello from Monday" | Types into a verified blank editor and checks its contents. Leaves it unsaved. |
-| Show controls in Notepad | Reads the visible accessibility tree. Use the actual numbers in the response. |
-| Point at #2 · click number two · scroll down | Moves the pointer, clicks an identified control or sends Page Down. These are separate commands. |
-| type "an example" into #2 | Enters a single line in a regular edit field. No Enter key is sent. |
-| /pilot guide find the search box in Chrome | Uses the local model to suggest a numbered control and point to it. Decide whether to click. |
+| Settings | Clicks a unique matching control in the current app. |
+| Open new tab | Opens a tab in the foreground browser. You can also say “open a new tab in Chrome”. |
+| Close this tab | Asks for confirmation and checks the selected browser tab again. A different tab with the same title invalidates the approval. Closing the last tab can also close its window. |
+| Click on the Downloads button in Chrome | Focuses the open Chrome window and looks for the button. |
+| Click Search then type hello | Clicks Search and types in the focused field without pressing Enter. |
+| Type "an example" into the search box | Checks for a matching edit field and enters one line. |
+| Point at Settings | Moves the pointer to the control without clicking. |
+| /pilot guide find the search box in Chrome | Uses the local model to suggest and point at a visible control. |
 | Move cursor to 420 300 | Moves to a visible monitor coordinate. Coordinate clicks are unsupported. |
 
-Pilot operates on the interactive Windows desktop. It can start Calculator and Notepad. Open other applications yourself first. Pilot requires stable, visible Windows accessibility information. Unsupported controls, focus changes, ambiguous names, covering windows and changing coordinates can stop a run. Use Calculator's Standard mode. Calculator verification expects English display text and decimal points. The checks for sensitive labels, passwords and system consoles are conservative and incomplete. Review the exact target before approving. Keep private information out of the window and mute the microphone when others are speaking. A click receipt establishes input only. Calculator and the blank Notepad workflow also check the result.
+Pilot operates on the interactive Windows desktop. It can launch Calculator, Notepad, File Explorer, Settings and registered installations of Chrome, Edge, Firefox and VS Code. Open other applications yourself first. Pilot requires stable, visible Windows accessibility information. Unsupported controls, focus changes, ambiguous names, covering windows and changing coordinates can stop a run. Use Calculator's Standard mode. Calculator verification expects English display text and decimal points. The checks for sensitive labels, passwords and system consoles are conservative and incomplete. Review the exact target before approving. Keep private information out of the window and mute the microphone when others are speaking. A click receipt establishes input only. Calculator and the blank Notepad workflow also check the result.
 
 ## Conversations and workflows
 

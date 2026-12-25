@@ -158,12 +158,10 @@ def _loop(entity) -> None:  # noqa: PLR0915
             ox, oy = (u32.GetSystemMetrics(0) - bw) // 2, 4 * k
             owner = _owner
             status = owner.status() if owner is not None else "Ready"
-            step = 0
             if running:
                 c = dc.CURSOR
                 status = f"Working · {c['verb']} {c['label']}".strip()
-                step = c["step"]
-            img = pilot_entity.render(status, step, time.monotonic(), k,
+            img = pilot_entity.render(status, 0, time.monotonic(), k,
                                       owner.entity_frame if owner is not None else None)
         else:
             c, now = dc.CURSOR, time.time()
@@ -201,7 +199,6 @@ def _loop(entity) -> None:  # noqa: PLR0915
                 ripple=ripple,
                 label=c["label"],
                 verb=c["verb"],
-                step=c["step"],
                 typed=c["typed"],
             )
         a = np.asarray(img, dtype=np.uint16)
