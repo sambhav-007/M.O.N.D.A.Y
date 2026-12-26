@@ -250,6 +250,8 @@ class Sessions:
             elif state.pending_clarification.get("step") == "confirm_action" and not state.pilot.question:
                 state.pilot.question = state.pending_clarification["action_name"][:26] + "?"
             result["pilot_active"] = True
+            if state.pilot.book.teaching:
+                result["pilot_teaching"] = state.pilot.book.teaching
             result["pilot_session"] = state.pilot.token
             result["pilot_remaining_ms"] = max(0, int((state.pilot.until - monotonic()) * 1000))
         output["metrics"] = dict(state.metrics)

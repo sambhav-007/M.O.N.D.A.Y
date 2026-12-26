@@ -1030,5 +1030,10 @@ def test_prewarm_loads_only_an_installed_answer_model_without_a_chat(monkeypatch
     client.generate.assert_not_called()
     monkeypatch.setenv("MONDAY_ANSWER_MODEL", "writer")
     assert stage.prewarm()
-    client.generate.assert_called_once_with(model="writer", prompt="", keep_alive="15m")
+    from core import dialogue
+    client.generate.assert_called_once_with(
+        model="writer", system=dialogue.ANSWER, prompt="Ready.",
+        options={"num_predict": 1, "temperature": 0.0}, keep_alive="15m"
+    )
+    assert stage._warm_model is None
     client.chat.assert_not_called()

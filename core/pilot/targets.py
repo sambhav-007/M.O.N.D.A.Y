@@ -49,7 +49,6 @@ def normalize(text):
     text = text.strip().rstrip(".!?").strip()
     while match := _POLITE.match(text):
         text = text[match.end():]
-    text = re.sub(r"^switch to (?:the )?(.+ tab)$", r"click \1", text, flags=re.I)
     text = re.sub(r"^show (?:the )?controlls\b", "show controls", text, flags=re.I)
     text = re.sub(r"^(?:press|open) (?:on )?(.+ (?:button|link|checkbox|menu item))$", r"click \1", text, flags=re.I)
     if match := _CLICK.fullmatch(text):

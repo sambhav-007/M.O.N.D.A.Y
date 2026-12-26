@@ -22,6 +22,13 @@ Pilot moves the **real pointer**. Move the mouse yourself or press Escape twice 
 | “Search” or “Click on the Search button” | Clicks a matching visible control in the active Windows app. |
 | “Open a new tab” or “Open a new tab in Chrome” | Opens a browser tab and checks that the new tab is selected. |
 | “Close this tab” | Names the current browser tab and asks for confirmation. Say “yes” to close it or “no” to keep it open. |
+| “Search YouTube for guitar lessons in a new tab” | Opens a tab in the active browser and submits the search through a verified address field. |
+| “Switch to the GitHub tab” or “next tab” | Selects a browser tab and checks the selection. |
+| “Open the first result” | Names the visible link and asks before clicking. |
+| “Point at Settings” then “Click it” | Rechecks the pointed control before using it. |
+| “Read this page”, “Summarize this screen” or “What does this error mean?” | Reads visible text. A local model can explain it. |
+| “Take me to privacy settings” | Suggests a visible control, asks before clicking, then checks the changed screen for the next step. |
+| “Teach routine study”, “Open Chrome”, “Open a new tab”, “Finish teaching” | Say “Run routine study” during the same Pilot session to replay those commands. |
 | “Click Search then type hello” | Clicks Search, then types into a focused text field. Leaves submission to you. |
 | “Open Calculator and add twelve and thirty” | Clicks the Calculator buttons and reads back the result. |
 | With Pilot on, ask “Write a few lines about AI” and then “Write this in Notepad” | Uses the last generated answer in this conversation. Pilot checks for one blank editor, writes plain text, checks the result and leaves the tab unsaved. |
@@ -37,9 +44,18 @@ See [setup, examples and verification](reports/intelligence_upgrade.md) and [Ope
 
 Click **Voice** or press **Ctrl+L**. Wait for **VOICE: LOCAL** and watch the dot respond to sound. Say “Monday, what time is it?” You can also say “Monday”, pause for the listening prompt, then speak. Outside Pilot, repeat the name for a new command. Press Space outside the input box for one request without the wake word.
 
-Open the arrow beside **Voice**. **Whisper · Local English** means Monday uses the local Whisper model for completed commands. To install the English weights on a new machine after installing the project dependencies, run `py -3.12 -m voice.whisper_stt --install` once and restart the app. The installer verifies a pinned model download. Recognition runs offline.
+Open the arrow beside **Voice**. **Whisper · English** means local Whisper is available. Clear, low-impact commands can finish earlier when the streaming recognizer agrees with its final transcript. To install the English weights on a new machine after installing the project dependencies, run `py -3.12 -m voice.whisper_stt --install` once and restart the app. The installer verifies a pinned model download. Recognition runs offline.
 
 Vosk provides fast wake feedback and serves as the fallback when Whisper is unavailable. To enable it separately, extract `vosk-model-small-en-us-0.15` from the [Vosk model list](https://alphacephei.com/vosk/models) into `models/vosk-model-small-en-us` or set `MONDAY_VOSK_MODEL` in `.env`.
+
+In **Microphone**, turn off Voice to change **Speech language**. English is the default. For **English (India)** and experimental **Hinglish**, install the optional local models once on a new machine.
+
+```powershell
+py -3.12 -m voice.stt --install-regional
+py -3.12 -m voice.whisper_stt --install-multilingual
+```
+
+Try “Monday, naya tab kholo” or “टाइम क्या है” in Pilot. **Test phrase** reports what Monday heard and the estimated recognition time, including the pause. Say “stop speaking” to silence playback without a wake word. To stop a running task, say “Monday, cancel” or “cancel” in Pilot.
 
 If the dot stays still, click the arrow next to **Voice**, turn off live listening and choose a microphone. **Test volume** measures volume for eight seconds. **Test phrase** shows a local transcript without submitting a command. Try saying “Monday, Pilot mode” to check recognition. Try **Relaxed** if your words get cut off. These settings apply to local listening and push-to-talk. Shift-click Voice while off to use browser recognition where supported. The browser service may transmit audio.
 

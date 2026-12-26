@@ -73,7 +73,7 @@ all = [
 ]
 
 [tool.setuptools.package-data]
-"core.pilot" = ["LICENSE", "NOTICE", "SOURCES.md"]
+"core.pilot" = ["LICENSE", "NOTICE", "SOURCES.md", "ocr.ps1"]
 
 [tool.ruff]
 line-length = 120

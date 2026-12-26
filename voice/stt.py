@@ -33,6 +33,22 @@ class Heard:
     detail: str = ""
 
 
+_REGIONAL = {
+    "en-IN": ("MONDAY_VOSK_EN_IN", "vosk-model-small-en-in-0.4"),
+    "hi-IN": ("MONDAY_VOSK_HI_IN", "vosk-model-small-hi-0.22"),
+}
+
+
+def regional_model(language):
+    """Optional regional acoustic models, installed alongside the default model."""
+    if language in _REGIONAL:
+        variable, folder = _REGIONAL[language]
+        path = Path(os.getenv(variable) or Path(__file__).resolve().parents[1] / "models" / folder)
+        if (path / "am" / "final.mdl").is_file():
+            return str(path)
+    return None
+
+
 def vosk_available() -> bool:
     """Whether offline transcription is actually possible right now."""
     if not Path(VOSK_MODEL).exists():
@@ -50,16 +66,17 @@ _model = None
 _loaded_path = None
 
 
-def _acoustic_model():
+def _acoustic_model(path=None):
     """Share only the read-only acoustic model across streams."""
     import vosk
 
     global _model, _loaded_path
+    path = path or VOSK_MODEL
     with _model_lock:
-        if _model is None or _loaded_path != VOSK_MODEL:
+        if _model is None or _loaded_path != path:
             vosk.SetLogLevel(-1)
-            _model = vosk.Model(VOSK_MODEL)
-            _loaded_path = VOSK_MODEL
+            _model = vosk.Model(path)
+            _loaded_path = path
         return _model
 
 
@@ -75,10 +92,10 @@ def prewarm():
         return
 
 
-def new_decoder(sample_rate=SAMPLE_RATE):
+def new_decoder(sample_rate=SAMPLE_RATE, *, path=None):
     import vosk
 
-    return vosk.KaldiRecognizer(_acoustic_model(), sample_rate)
+    return vosk.KaldiRecognizer(_acoustic_model(path), sample_rate)
 
 
 def transcribe_pcm(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> Heard:
@@ -115,3 +132,52 @@ def transcribe_pcm(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> Heard:
         return Heard(ok=False, engine="vosk", offline=True, error="NO_SPEECH",
                      detail="the recording contained no recognisable speech")
     return Heard(ok=True, transcript=text, engine="vosk", offline=True)
+
+
+def install_regional():
+    """Install two optional, pinned speech previews. Never download during capture."""
+    import hashlib
+    import tempfile
+    import zipfile
+
+    import httpx
+
+    checksums = {
+        "hi-IN": "7c50a10866889f0ac21d912c20537a055a597ed09fc1d3e5bcd798f9f0017e48",
+        "en-IN": "20663dcac4d5cb783a579c54d98339344a688e4ec6e1b4a4b059fd1235454cc7",
+    }
+    root = Path(__file__).resolve().parents[1] / "models"
+    root.mkdir(exist_ok=True)
+    with httpx.Client(follow_redirects=True, timeout=90) as client:
+        for language, checksum in checksums.items():
+            _, name = _REGIONAL[language]
+            target = root / name
+            if regional_model(language):
+                print(f"Using existing {language} preview.")
+                continue
+            if target.exists():
+                raise FileExistsError(f"Move the incomplete model at {target} before installing.")
+            print(f"Installing {name}…", flush=True)
+            with tempfile.TemporaryDirectory(dir=root) as directory:
+                archive = Path(directory) / "model.zip"
+                digest = hashlib.sha256()
+                url = f"https://alphacephei.com/vosk/models/{name}.zip"
+                with client.stream("GET", url) as response, archive.open("wb") as out:
+                    response.raise_for_status()
+                    for block in response.iter_bytes(262144):
+                        digest.update(block)
+                        out.write(block)
+                if digest.hexdigest() != checksum:
+                    raise RuntimeError(f"Checksum mismatch for {name}.")
+                with zipfile.ZipFile(archive) as bundle:
+                    bundle.extractall(directory)
+                (Path(directory) / name).rename(target)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--install-regional", action="store_true", required=True)
+    parser.parse_args()
+    install_regional()

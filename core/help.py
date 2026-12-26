@@ -77,6 +77,13 @@ Pilot · Windows AI cursor
    open Notepad and type Hello   requires a blank tab
    Settings · click on Downloads · tap the Search icon
    open a new tab · close this tab   confirm a close with yes or no
+   next tab · switch to the GitHub tab · go back
+   search YouTube for guitar lessons in a new tab
+   read this page · summarize this screen · what does this error mean
+   take me to privacy settings   approve each suggested step
+   point at Settings · click it
+   teach routine study · open Chrome · finish teaching
+   run routine study · list routines · forget routine study
    the one on the right     choose between matching buttons
    click Search then type hello
    click Close              confirm sensitive clicks with yes or no

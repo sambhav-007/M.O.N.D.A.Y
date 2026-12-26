@@ -284,7 +284,7 @@ def stream_command(req: ExecuteRequest, request: Request) -> StreamingResponse:
     |---|---|
     | `classified` | component 2.1 has named an intent |
     | `consulting_model` | stage 3 is being asked — the only slow step |
-    | `token` | a fragment of a model-written answer and optional first spoken sentence |
+    | `token` | a fragment of a model-written answer and optional cumulative speech text |
     | `heartbeat` | nothing has happened for a while; the connection is alive |
     | `result` | the final payload, identical to `/agent/execute`'s |
     | `error` | the pipeline raised; the message says what |
@@ -326,6 +326,7 @@ def stream_command(req: ExecuteRequest, request: Request) -> StreamingResponse:
         from core.speech import MAX_SPEECH_CHARS, first_spoken_sentence
 
         prefix = None
+        spoken = ""
         deadline = time.time() + _STREAM_TIMEOUT_SECONDS
         while True:
             if time.time() > deadline:
@@ -343,15 +344,16 @@ def stream_command(req: ExecuteRequest, request: Request) -> StreamingResponse:
                 return
             kind, payload = item
             if kind == "consulting_model" and dialogue.text_request(req.command):
-                prefix = ""
+                prefix = spoken = ""
             elif kind == "consulting_remote":
                 prefix = None
             elif kind == "token" and prefix is not None:
                 prefix += payload.get("text", "")
-                sentence = first_spoken_sentence(prefix)
-                if sentence:
+                sentence = first_spoken_sentence(prefix, cumulative=True)
+                if sentence and sentence != spoken:
                     payload = {**payload, "speech": sentence}
-                if sentence or len(prefix) >= MAX_SPEECH_CHARS:
+                    spoken = sentence
+                if len(prefix) >= MAX_SPEECH_CHARS:
                     prefix = None
             yield _sse(kind, payload if isinstance(payload, dict) else {"value": payload})
 
@@ -441,6 +443,27 @@ async def live_voice(websocket: WebSocket):
         return
     await websocket.accept()
     stop = threading.Event()
+    from voice.context import PilotContext
+
+    context = PilotContext()
+
+    async def receive_context():
+        # The owner can enable or leave Pilot without dropping an active microphone.
+        while True:
+            message = await websocket.receive()
+            raw = message.get("text", "")
+            if not raw or len(raw) > 256:
+                return
+            try:
+                hello = PilotConsole(**json.loads(raw))
+            except (TypeError, ValueError):
+                return
+            cookie = websocket.cookies.get("monday_session", "")
+            if len(cookie) != 64:
+                return
+            session = get_planner().pilot_console(cookie + hello.conversation_id, hello.pilot_session)
+            context.binding = (session.pilot, hello.pilot_session) if session else None
+
     worker = None
     receiver = delivery = None
     loop = asyncio.get_running_loop()
@@ -460,13 +483,15 @@ async def live_voice(websocket: WebSocket):
         start = await asyncio.wait_for(websocket.receive_text(), timeout=5)
         try:
             options = live.stream_options(start)
+            if options and not options["meter_only"]:
+                options["context"] = context
         except ValueError:
             await websocket.close(code=1008)
             return
         worker = threading.Thread(target=live.listen, args=(stop, publish), kwargs=options,
                                   daemon=True, name="monday-local-stt")
         worker.start()
-        receiver = asyncio.create_task(websocket.receive())
+        receiver = asyncio.create_task(receive_context())
         while not stop.is_set():
             delivery = asyncio.create_task(events.get())
             done, _ = await asyncio.wait([receiver, delivery], timeout=15, return_when=asyncio.FIRST_COMPLETED)
@@ -740,12 +765,15 @@ def voice_devices(request: Request):
         raise HTTPException(503, "Cannot list audio inputs. Check sounddevice and your audio driver.") from exc
     whisper = whisper_stt.available()
     return {"inputs": devices, "pause": live.silence_ms(), "whisper": whisper,
+            "adaptive": not os.getenv("MONDAY_VOICE_SILENCE_MS"),
+            "multilingual": whisper_stt.available("hi-IN"),
             "model_installed": whisper or stt.vosk_available()}
 
 
 @app.get("/agent/voice/listen", tags=["Voice Agent"])
 def voice_listen(request: Request, timeout: int = 5, engine: str = "auto",
-                 device: str = "", pause: int | None = None) -> Dict[str, Any]:
+                 device: str = "", pause: int | None = None,
+                 language: Literal["en", "en-IN", "hi-IN"] = "en") -> Dict[str, Any]:
     """One-shot recording runs in FastAPI's thread pool, outside the event loop."""
     _require_local(request)
     if request.headers.get("sec-fetch-site") == "cross-site":
@@ -754,7 +782,8 @@ def voice_listen(request: Request, timeout: int = 5, engine: str = "auto",
         raise HTTPException(503, "Planner offline.")
     if len(device) > 24 or (pause is not None and not 280 <= pause <= 1100):
         raise HTTPException(422, "Invalid microphone settings.")
-    return _PLANNER.voice_agent.listen(timeout_seconds=timeout, engine=engine, device=device, pause=pause)
+    return _PLANNER.voice_agent.listen(timeout_seconds=timeout, engine=engine, device=device, pause=pause,
+                                       language=language)
 
 
 

@@ -184,7 +184,8 @@ class Tier2Mixin:
                 }
             else:
                 result = executor(**clarification.get("executor_kwargs", {}))
-                result.setdefault("approved_by_user", True)
+                if not result.get("awaiting_tier2_approval"):
+                    result.setdefault("approved_by_user", True)
                 result.setdefault("risk_tier", 2)
         elif verdict == "no":
             log_action(clarification.get("executor", action_name), action_name if pilot_click else target,
@@ -215,9 +216,9 @@ class Tier2Mixin:
         result.setdefault("action_name", action_name)
         if pilot_click:
             result["skill"] = "pilot"
-            if verdict != "unclear":
+            if not result.get("awaiting_tier2_approval"):
                 self.conversation.pilot.question = ""
-            else:
+            elif verdict == "unclear":
                 result["speech"] = f"{action_name}, {target}. Do you wish to continue?"
         return {
             "user_command": user_response,

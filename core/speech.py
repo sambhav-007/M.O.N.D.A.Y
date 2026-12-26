@@ -97,14 +97,19 @@ def to_speech(message: str, data: Optional[Dict[str, Any]] = None) -> str:
     return spoken
 
 
-def first_spoken_sentence(prefix: str) -> str:
-    """Offer a complete plain sentence while a longer local answer is streaming."""
+def first_spoken_sentence(prefix: str, *, cumulative=False) -> str:
+    """Offer one or more complete sentences while a local answer is streaming."""
+    # Local models often wrap their opening question in bold. Only remove
+    # balanced emphasis on word boundaries so the text still matches to_speech.
+    prefix = re.sub(r"(?<!\S)\*\*([^\n*]{1,200})\*\*(?=\s|$)", r"\1", prefix)
     if re.search(r"[`#|*<>\[\]{}]|https?://|www\.", prefix):
         return ""
-    parts = _SENTENCE.split(prefix, maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
+    parts = _SENTENCE.split(prefix, maxsplit=0 if cumulative else 1)
+    if len(parts) < 2 or not parts[-1].strip():
         return ""
-    sentence = parts[0].strip()
+    # Cumulative text lets a client skip a frame or interrupt without
+    # replaying what has already been read.
+    sentence = " ".join(parts[:-1]).strip()
     if (not 20 <= len(sentence) < MAX_SPEECH_CHARS or
             re.search(r"\b(?:[A-Za-z]|Mr|Mrs|Dr|Ms|e\.g|i\.e)\.$", sentence)):
         return ""

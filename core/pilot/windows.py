@@ -60,6 +60,28 @@ def _launch(name):
     raise ValueError(f"Please open {name} and repeat the action.")
 
 
+_voice_words = None
+
+
+def foreground_words():
+    """Reuse Pilot's latest control read. Never focus a window or start a new UIA scan."""
+    front = identity(dc._front())
+    cached = _voice_words
+    if cached and cached[0] == front:
+        return front[-1], cached[1], cached[2]
+    return front[-1], 0, ()
+
+
+def _visible_controls(target, win):
+    global _voice_words
+    from voice.context import button_words
+
+    items = [e for e in dc._snapshot(win, fresh=True, unnamed=True)
+             if not e.password and e.type != "Heading" and e.w > 0 and e.h > 0]
+    _voice_words = (target, time.monotonic(), button_words(items))
+    return items
+
+
 class Desktop:
     def __enter__(self):
         self.dpi = u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -76,14 +98,15 @@ class Desktop:
         self.stop.cursor = initial
         overlay.running = True
         dc.CURSOR.update(state="thinking", verb="PILOT", label="Reading controls", step=0,
-                         target=None, typed="", x=self.stop.cursor[0], y=self.stop.cursor[1])
+                         target=None, typed="", click_t=0.0, x=self.stop.cursor[0], y=self.stop.cursor[1])
         return self
 
     def __exit__(self, exc, value, tb):
         self.stop.close()
-        dc.CURSOR.update(state="stopped" if cancelled() or self.stop.why else "error" if exc else "done",
-                         label="", verb="Stopped" if exc else "Done", target=None, typed="",
-                         linger=time.time()+1.5)
+        state = "stopped" if cancelled() or self.stop.why else "error" if exc else "done"
+        pointed = state == "done" and dc.CURSOR["verb"] == "Point"
+        dc.CURSOR.update(state=state, label="", verb=state.title(), typed="",
+                         target=dc.CURSOR["target"] if pointed else None, linger=time.time() + 1.2)
         overlay.running = False
         self.com.__exit__(exc, value, tb)
         if self.dpi:
@@ -117,8 +140,7 @@ class Desktop:
         if target[-1] in blocked:
             return None, []
         win = auto.ControlFromHandle(hwnd)
-        return target, [e for e in dc._snapshot(win, fresh=True, unnamed=True)
-                        if not e.password and e.type != "Heading" and e.w > 0 and e.h > 0]
+        return target, _visible_controls(target, win)
 
     def check_target(self, previous):
         self.guard()
@@ -153,14 +175,121 @@ class Desktop:
         self.title = self.win.Name
         return actual
 
+    def current_title(self):
+        self.guard()
+        self.title = self.win.Name
+        return self.title
+
     def controls(self):
         self.guard()
-        return [e for e in dc._snapshot(self.win, fresh=True, unnamed=True)
-                if not e.password and e.type != "Heading" and e.w > 0 and e.h > 0]
+        return _visible_controls(self.window, self.win)
+
+    def list_items(self):
+        self.guard()
+        return [e for e in dc._snapshot(self.win, fresh=True) if not e.password]
+
+    def visible_text(self):
+        self.guard()
+        reading = []
+        controls = dc._snapshot(self.win, fresh=True, unnamed=True, reading=reading)
+        self.guard()
+        if any(e.password for e in controls):
+            raise ValueError("A password field is visible. I won't read this window aloud.")
+        page = [line for in_page, line in reading if in_page]
+        return list(dict.fromkeys(page or [line for _, line in reading]))
+
+    def _words(self):
+        from PIL import ImageGrab
+        from . import screen_text
+
+        self.guard()
+        if any(e.password for e in dc._snapshot(self.win, fresh=True, unnamed=True)):
+            raise ValueError("A password field is visible. I won't scan this window.")
+        box = self.win.BoundingRectangle
+        bounds = box.left, box.top, box.right, box.bottom
+        if not 0 < (box.right - box.left) * (box.bottom - box.top) <= 16000000:
+            return [], 0, 0
+        self.guard()
+        with ImageGrab.grab(bbox=bounds, all_screens=True) as image:
+            lines = screen_text.ocr(image) or []
+        self.guard()
+        box = self.win.BoundingRectangle
+        if bounds != (box.left, box.top, box.right, box.bottom):
+            raise ValueError("The window moved. Please try again.")
+        if screen_text.asks_for_secret(lines):
+            raise ValueError("I found a credential prompt. Please handle it yourself.")
+        return lines, box.left, box.top
+
+    def read_image_text(self):
+        lines, _, _ = self._words()
+        return [" ".join(word[0] for word in line) for line in lines]
+
+    def visual_matches(self, target):
+        from . import screen_text
+        lines, left, top = self._words()
+        matches = []
+        for x, y, line in screen_text.find(lines, target):
+            point = w.POINT(x + left, y + top)
+            hwnd = u32.WindowFromPoint(point)
+            if hwnd and u32.GetAncestor(hwnd, 2) == self.window[0]:
+                matches.append(dc._El(line, "VisualText", point.x, point.y, False,
+                                      automation_id=target))
+        return matches
 
     def tab_strip(self):
         self.guard()
         return dc._tab_strip(self.win)
+
+    def select_tab(self, element):
+        pattern = auto.TabItemControl(element=element).GetSelectionItemPattern()
+        self.guard()
+        if not pattern:
+            raise ValueError("This browser doesn't expose tab selection.")
+        pattern.Select()
+
+    def use_default_browser(self, url):
+        """A site request made outside a browser can use Windows' registered web handler."""
+        from .tabs import _BROWSERS
+        self.guard()
+        front = dc._front()
+        if front and identity(front)[-1] in _BROWSERS:
+            return False
+        if not url.startswith(("https://", "http://")):
+            raise ValueError("Expected a web address.")
+        os.startfile(url)
+        return True
+
+    def visit(self, url):
+        """Submit only a verified browser address, without using the clipboard."""
+        self.press("ctrl+l")
+        for _ in range(12):
+            time.sleep(.045)
+            self.guard()
+            field = auto.GetFocusedControl()
+            if (field and field.ProcessId == self.window[1] and not field.IsPassword
+                    and field.ControlTypeName == "EditControl"
+                    and (field.ClassName in {"OmniboxViewViews", "Chrome_OmniboxView"}
+                         or field.AutomationId in {"addressEditBox", "urlbar-input"})):
+                break
+        else:
+            raise ValueError("I couldn't verify the address bar. Nothing was typed.")
+        pattern = field.GetValuePattern()
+        if not pattern or pattern.IsReadOnly:
+            raise ValueError("I couldn't verify the browser address field.")
+
+        def check():
+            self.guard()
+            if not field.HasKeyboardFocus or field.IsPassword:
+                raise ValueError("The address bar lost focus. Navigation stopped.")
+
+        dc.CURSOR.update(verb="Open", label="website")
+        check()
+        pattern.SetValue(url)
+        check()
+        if pattern.Value != url:
+            raise ValueError("The browser address changed. I didn't submit it.")
+        check()
+        self.press("enter")
 
     def window_closed(self):
         return not u32.IsWindow(self.window[0])
@@ -188,13 +317,14 @@ class Desktop:
 
     def point(self, item, *, click=False, double=False, right=False, step=1):
         self.guard()
-        dc.aim(item)
         dc.CURSOR.update(step=step, verb="Click" if click else "Point", label=item.name[:27])
         self.move(item.x, item.y)
         if not click:
+            dc.aim(item)  # Start the fade when the pointer reaches the control.
             return
         # Re-read after the flight. A page, popup or overlay may have moved.
-        if item not in self.controls():
+        fresh = self.visual_matches(item.automation_id) if item.type == "VisualText" else self.controls()
+        if item not in fresh:
             raise RuntimeError("The target changed while I was moving. Please try again.")
         dc.CURSOR.update(state="click", click_t=time.time())
         for _ in range(2 if double else 1):

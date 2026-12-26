@@ -12,7 +12,7 @@ import time
 from core.contracts import AgentResult, SystemQuery
 from core.providers import cancelled, local_text, switch
 from core.security import log_action
-from . import commands, pilot_mode, tabs, targets
+from . import commands, goals, lessons, navigation, perception, pilot_mode, tabs, targets
 
 _LOCK = threading.Lock()
 _MODE = re.compile(r"^(?:/pilot|(?:enable |start |turn on |enter |open )?(?:pilot|cursor) mode|pilot)(?=$|[.,:! ]+)[.,:! ]*", re.I)
@@ -47,6 +47,8 @@ class PilotState:
     working: bool = False
     question: str = ""
     choice: targets.Choice | None = None
+    pointed: targets.Choice | None = None
+    book: lessons.Book = field(default_factory=lessons.Book, repr=False)
     last_voice_update: float = 0
     # One latest WebGL image from this console. Never queued or persisted.
     entity_frame: tuple[float, bytes] | None = field(default=None, repr=False, compare=False)
@@ -60,6 +62,8 @@ class PilotState:
             return "Choose · " + self.choice.question()
         if self.last_voice_update and time.monotonic() - self.last_voice_update > 75:
             return "Voice disconnected"
+        if self.book.teaching and self.microphone == "listening":
+            return "Listening · Teaching " + self.book.teaching
         return {"listening": "Listening", "starting": "Starting microphone",
                 "speaking": "Speaking", "hearing": "Listening · speech detected",
                 "off": "Microphone off", "error": "Microphone unavailable"}.get(self.microphone, "Ready")
@@ -179,7 +183,8 @@ class ChooseTarget(ValueError):
 
 
 class ReviewClick(ValueError):
-    def __init__(self, item, verb):
+    def __init__(self, item, verb, goal=None):
+        self.goal = goal
         super().__init__("A sensitive click needs approval.")
         self.item, self.verb = item, verb
 
@@ -199,16 +204,34 @@ def _request_click(state, request, command, approval):
     action = request.verb.capitalize()
     tab = getattr(item, "parent_tab", "")
     label = targets.label(item)[:90]
+    if item.type == "VisualText":
+        label = item.automation_id[:80]
     target = f"“{label}” in {' '.join((tab or state.title or state.window[-1]).split())[:100]}"
     snapshot = dict(window=state.window, title=state.title, token=state.token, verb=request.verb,
                     identity=_identity(item), position=_position(item))
+    if request.goal:
+        snapshot["goal"] = request.goal
     result = approval(action, target, "pilot_click", {"snapshot": snapshot}, command,
                       question="Do you wish to continue? Say yes or no.")
     if result.get("awaiting_tier2_approval"):
-        result["message"] = f"{action} · {target}\nDo you wish to continue? Say yes or no."
-        result["speech"] = f"{action}, {target}. Do you wish to continue?"
+        prompt = f"{action} {target}?"
+        if item.type == "VisualText":
+            prompt = f"I found the words {target}. Click there?"
+        if request.goal:
+            prompt = f"I can click {target} to reach {request.goal['destination']}."
+        result["message"] = f"{prompt}\nDo you wish to continue? Say yes or no."
+        result["speech"] = f"{prompt} Do you wish to continue?"
         state.question = f"{action} {label[:20]}" + (f" · {tab[:30]}" if tab else "") + "?"
     return result
+
+
+def _goal(desktop, state, destination, previous=None):
+    item, result = goals.observe(desktop, destination, previous)
+    if item is None:
+        return result, "checked window after approved navigation"
+    state.title = desktop.current_title() if hasattr(desktop, "current_title") else desktop.title
+    _safe(item, click="click")
+    raise ReviewClick(item, "click", goal=result)
 
 
 def _approved_click(desktop, state, snapshot):
@@ -221,14 +244,26 @@ def _approved_click(desktop, state, snapshot):
         raise ValueError("The window changed. Nothing was clicked. Please repeat the button name.")
     if snapshot["verb"] == "close tab":
         return tabs.act(desktop, state, "close", approved=snapshot)
-    matches = [e for e in desktop.controls() if _identity(e) == snapshot["identity"]
+    kind, _, name = snapshot["identity"][:3]
+    current = perception.visual(desktop, name).items if kind == "VisualText" else desktop.controls()
+    matches = [e for e in current if _identity(e) == snapshot["identity"]
                and _position(e) == snapshot["position"] and not e.password]
     if len(matches) != 1:
         raise ValueError("The control changed. Nothing was clicked. Please repeat the button name.")
     item = matches[0]
+    goal = snapshot.get("goal")
+    if goal and time.monotonic() >= goal["deadline"]:
+        raise ValueError("This navigation request expired. Nothing was clicked.")
     if not state.active or cancelled():
         raise ValueError("Pilot stopped. Nothing was clicked.")
     desktop.point(item, click=True, double=snapshot["verb"] == "double click", right=snapshot["verb"] == "right click")
+    if goal:
+        try:
+            return _goal(desktop, state, goal["destination"], goal)
+        except (RuntimeError, ValueError):
+            # A new proposal or a failed follow-up exits before the normal audit.
+            log_action("pilot_click", "approved navigation step", 2, "success", "pilot")
+            raise
     return f"Clicked {targets.label(item)}.", "approved desktop click"
 
 
@@ -318,6 +353,11 @@ def _act(desktop, state, item, verb, *, review=False, value=None):
     if click and review:
         raise ReviewClick(item, verb)
     desktop.point(item, click=click, double=verb == "double click", right=verb == "right click")
+    if click and state.book.teaching:
+        state.book.click(state.window[-1], item, verb)
+    if not click:
+        state.pointed = targets.Choice(state.window, desktop.title, (item,), "click",
+                                       time.monotonic() + 45, review=review or item.type == "VisualText")
     return f"{'Clicked' if click else 'Pointed at'} {label or item.type}.", "mouse input"
 
 
@@ -339,7 +379,9 @@ def _resolve_name(desktop, state, match, target, verb, value=None):
 
 def _chosen(desktop, state, choice, selected):
     _attach(desktop, state, previous=choice.window)
-    if (desktop.title != choice.title or selected not in desktop.controls()
+    current = (perception.visual(desktop, selected.automation_id).items
+               if selected.type == "VisualText" else desktop.controls())
+    if (desktop.title != choice.title or selected not in current
             or time.monotonic() >= choice.deadline):
         raise ValueError("That control changed. Please repeat the button name.")
     return _act(desktop, state, selected, choice.verb, review=choice.review or not selected.name)
@@ -365,10 +407,29 @@ def _try_label(desktop, state, text):
 
 def _run(desktop, state, text, emit, *, answer="", retry=False):
     text = targets.normalize(text)
+    pointed, state.pointed = state.pointed, None
+    if text.lower() in {"click it", "click that", "click this", "click that one"}:
+        if not pointed or time.monotonic() >= pointed.deadline:
+            raise ValueError("Point at a control first, or say its name.")
+        return _chosen(desktop, state, pointed, pointed.candidates[0])
+    if perception.reading(text):
+        _attach(desktop, state)
+        return perception.describe(desktop, text)
     if tab := tabs.parse(text):
         action, browser = tab
         _attach(desktop, state, browser, launch=bool(browser) and action == "open")
-        return tabs.act(desktop, state, action)
+        result = tabs.act(desktop, state, action)
+        if action == "open":
+            state.book.record(lessons.Step("open new tab", state.window[-1]))
+        return result
+    if request := navigation.parse(text):
+        result = navigation.run(desktop, state, request, _attach)
+        if request[0] == "key":
+            state.book.record(lessons.Step(request[1], state.window[-1]))
+        return result
+    if destination := goals.parse(text):
+        _attach(desktop, state)
+        return _goal(desktop, state, destination)
     if _TO_NOTEPAD.fullmatch(text):
         return _write_note(desktop, state, _note_text(answer), emit)
     job = arithmetic(text)
@@ -387,6 +448,8 @@ def _run(desktop, state, text, emit, *, answer="", retry=False):
     if launch:
         name = launch[1].lower().removeprefix("google ").removeprefix("microsoft ")
         _attach(desktop, state, name, launch=text.lower().startswith(("open ", "start ", "launch ")))
+        if text.lower().startswith(("open ", "start ", "launch ")):
+            state.book.record(lessons.Step("open", state.window[-1], name))
         return f"Focused {name}.", "foreground window"
     # Parse the control verb first. "Click on Settings" is a button name,
     # while "click Settings in Chrome" explicitly requests a different app.
@@ -410,6 +473,8 @@ def _run(desktop, state, text, emit, *, answer="", retry=False):
         keys = args["keys"].replace("control+", "ctrl+")
         if keys in _NAV:
             desktop.press(keys)
+            if keys in {"pageup", "pagedown", "home", "end", "ctrl+tab", "ctrl+shift+tab"}:
+                state.book.record(lessons.Step("press " + keys, state.window[-1]))
             return f"Pressed {keys}.", "navigation key"
         if keys in {"enter", "return", "delete", "backspace", "space"} or "+" in keys:
             raise ValueError("Please name the visible button so I can verify its action.")
@@ -431,7 +496,7 @@ def _run(desktop, state, text, emit, *, answer="", retry=False):
             raise ValueError("I couldn't identify the button. Please describe it differently.")
         item = _select(desktop.controls(), choice.strip(), available)
         _safe(item)
-        desktop.point(item)
+        _act(desktop, state, item, "point", review=True)
         return f"Pointing at {item.name}. Say “click {item.name}” to use it.", "target highlighted"
     if not target and action.lower().startswith("type "):
         value = action[5:].strip().strip('"')
@@ -445,6 +510,9 @@ def _run(desktop, state, text, emit, *, answer="", retry=False):
     verb = ("type" if typing else "point" if match and match[2].lower() != "click" else
             ((match[1] or "").lower() + " click").strip() if match else "click")
     value = (typing[1] or typing[2]) if typing else None
+    if not typing and navigation._POSITION.fullmatch(target):
+        items = desktop.list_items() if hasattr(desktop, "list_items") else controls
+        return _resolve_name(desktop, state, navigation.position(items, target), target, verb)
     if number is not None:
         item = _select(controls, target, state.controls)
         return _act(desktop, state, item, verb, value=value)
@@ -459,6 +527,8 @@ def _run(desktop, state, text, emit, *, answer="", retry=False):
             break
         time.sleep(.10)
         controls = desktop.controls()
+    if not found.items and not typing and not target.isnumeric():
+        found = perception.visual(desktop, target)
     if not found.items and verb.endswith("click") and not target.isnumeric():
         # A description such as "the button to change my profile" goes to the
         # local Pilot selector only after direct label matching has failed.
@@ -482,7 +552,9 @@ def accepts(command, state):
         return False
     text = targets.normalize(text)
     first = pilot_mode.first_step(text)
-    return bool(tabs.parse(first) or arithmetic(text) or _LAUNCH.fullmatch(first) or text in _INSPECT
+    return bool(lessons.parse(text) or tabs.parse(first) or navigation.parse(first) or perception.reading(first) or goals.parse(first)
+                or (first.startswith("open ") and navigation._POSITION.fullmatch(first[5:]))
+                or arithmetic(text) or _LAUNCH.fullmatch(first) or text in _INSPECT
                 or (state.choice and (text in {"cancel", "no", "never mind"}
                                       or state.choice.is_direction(text) or state.choice.choose(text)))
                 or re.match(r"^(?:(?:double |right )?click |move (?:the )?(?:mouse|cursor)|"
@@ -498,7 +570,8 @@ def possible_label(command, state):
 def deactivate(state):
     state.until = 0
     state.question = state.token = ""
-    state.choice = None
+    state.choice = state.pointed = None
+    state.book = lessons.Book()
     state.microphone = "off"
     state.last_voice_update = 0
     state.entity_frame = None
@@ -542,12 +615,17 @@ def handle(state, command, emit, *, answer="", approval=None, approved_click=Non
             state.last_voice_update = 0
             state.entity_frame = None
             state.question = ""
-            state.choice = None
+            state.choice = state.pointed = None
+            state.book = lessons.Book()
             state.window = None
             state.controls.clear()
         action = _MODE.sub("", text).strip()
         action = targets.normalize(action)
+        teaching = state.book.teaching
+        recorded = len(state.book.steps)
         choice, state.choice = state.choice, None
+        if implicit or approved_click is not None or choice:
+            state.pointed = None
         selected = choice.choose(action) if choice and choice.deadline > time.monotonic() else None
         if choice and action.lower() in {"cancel", "no", "never mind"}:
             message, detail = "Cancelled. Nothing clicked.", "choice cancelled"
@@ -560,6 +638,14 @@ def handle(state, command, emit, *, answer="", approval=None, approved_click=Non
             if approved_click is not None:
                 with Desktop() as desktop:
                     message, detail = _approved_click(desktop, state, approved_click)
+            elif lesson := lessons.parse(action):
+                state.pointed = None
+                result = state.book.manage(lesson)
+                if isinstance(result, str):
+                    message, detail = result, "session routine management"
+                else:
+                    with Desktop() as desktop:
+                        message, detail = lessons.play(result, state, desktop, emit, _attach, _run, _act)
             elif selected is not None:
                 with Desktop() as desktop:
                     message, detail = _chosen(desktop, state, choice, selected)
@@ -582,6 +668,11 @@ def handle(state, command, emit, *, answer="", approval=None, approved_click=Non
                         message, detail = _run(desktop, state, action, emit, answer=answer)
                     else:
                         message, detail = pilot_mode.run(desktop, state, action, emit, _run, answer=answer)
+        if teaching and state.book.teaching and detail != "session routine management":
+            if len(state.book.steps) > recorded:
+                message += f" Recorded for {teaching}."
+            else:
+                message += " This action wasn't recorded."
         log_action(audit_action, detail, audit_tier, "success", "pilot")
         return reply(AgentResult.ok(message, evidence=SystemQuery(source="Windows Pilot", detail=detail),
                                     data={"speech": ("Pilot ready." if detail == "Pilot enabled"

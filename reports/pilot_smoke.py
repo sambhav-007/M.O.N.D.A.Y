@@ -54,6 +54,8 @@ def verify(name):
     adapter.attach = Mock(return_value=window)
     adapter.peek = Mock(return_value=(window, buttons))
     adapter.check_target = Mock()
+    adapter.window = window
+    adapter.press = Mock()
     state = pilot.PilotState(until=time.monotonic() + 20)
     pilot._try_label(adapter, state, "Find")
     pilot._run(adapter, state, "click on the Find button", Mock())
@@ -77,6 +79,14 @@ def verify(name):
     with (patch.object(dc, "type_text", side_effect=AssertionError("No keyboard input allowed")),
           patch.object(auto, "GetFocusedControl", LocalEditor)):
 
+        try:
+            adapter.visit("https://example.com")
+        except ValueError as exc:
+            if "address bar" not in str(exc):
+                raise
+        else:
+            raise RuntimeError("An ordinary editor was accepted as the browser address bar.")
+        adapter.press.assert_called_once_with("ctrl+l")
         adapter.write_blank(editor, text)
         if win32gui.GetWindowText(hwnd).replace("\r\n", "\n") != text:
             raise RuntimeError("Editor contents did not match the supplied text.")
@@ -88,7 +98,7 @@ def verify(name):
         else:
             raise RuntimeError("An occupied tab accepted a second write.")
 
-    def wait_for(count):
+    def wait_for(count, hotspot=None):
         # Accessibility or graphics libraries can create other layered windows
         # in this process. Require one visible window from each overlay thread.
         owners = {overlay._thread.native_id, overlay._entity.native_id}
@@ -105,6 +115,10 @@ def verify(name):
                     left, top, right, bottom = win32gui.GetWindowRect(hwnd)
                     if abs(left + right - win32api.GetSystemMetrics(0)) > 2 or top > 24 or bottom - top < 110:
                         raise RuntimeError("Pilot entity is missing from the top centre.")
+                elif hotspot is not None:
+                    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+                    if abs(left + right - 2 * hotspot[0]) > 2 or abs(top + bottom - 2 * hotspot[1]) > 2:
+                        return True  # Wait for the next native cursor frame.
                 found.add(thread)
             return True
         end = time.monotonic() + 8
@@ -120,9 +134,14 @@ def verify(name):
     try:
         from core.pilot import PilotState
         state = PilotState(until=time.monotonic() + 20, microphone="listening")
-        with patch.object(overlay.pilot_entity, "render", wraps=overlay.pilot_entity.render) as draw:
+        # An inactive desktop cannot read GetCursorPos. Supply two known
+        # hotspots to the real click-through window without moving the mouse.
+        with (patch.object(overlay, "_pointer_position", return_value=(220, 180)) as pointer,
+              patch.object(overlay.pilot_entity, "render", wraps=overlay.pilot_entity.render) as draw):
             overlay.show(20, state=state)
-            wait_for(2)
+            wait_for(2, pointer.return_value)
+            pointer.return_value = (420, 310)
+            wait_for(2, pointer.return_value)
             for working, question in ((False, ""), (True, ""), (False, "Click Close?")):
                 state.working, state.question = working, question
                 end = time.monotonic() + 4
@@ -168,7 +187,7 @@ def main():
                 raise RuntimeError("Isolated Pilot test timed out.")
             if win32process.GetExitCodeProcess(process):
                 raise RuntimeError(result.read_text(encoding="utf8") if result.exists() else "Worker failed.")
-            print("Passed named native button, editor readback, overwrite guard, cursor and top-centre entity checks.")
+            print("Passed named button, address field, editor readback, overwrite guard, cursor and entity checks.")
     finally:
         user.CloseDesktop(desktop)
 
