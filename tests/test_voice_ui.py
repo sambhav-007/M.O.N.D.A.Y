@@ -645,3 +645,56 @@ def test_pilot_new_tab_and_close_this_tab_are_distinct_voice_turns():
         Voice.processOfflineTranscript('yes');
         console.log(JSON.stringify(commands));
     """) == ["open new tab", "close this tab", "yes"]
+
+
+def test_voice_silence_without_wake_word_only_interrupts_playback():
+    assert _run_js(r"""
+        const calls = [];
+        Voice.run = text => calls.push(text);
+        Voice.live = true;
+        Voice.speak('Here is a long answer about computer science.');
+        Voice.processOfflineTranscript('stop speaking', false);
+        const immediately = Voice.isTalking();
+        Voice.processOfflineTranscript('stop speaking', true);
+        Voice.processOfflineTranscript('open calculator', true);
+        console.log(JSON.stringify([immediately, calls, Voice.awake]));
+    """) == [False, [], False]
+
+
+def test_cumulative_streams_do_not_repeat_or_restart_after_barge_in():
+    assert _run_js(r"""
+        const heard = [];
+        window.speechSynthesis.speak = u => heard.push(u.text);
+        let preview = Voice.streamReply('First answer', null);
+        preview = Voice.streamReply('First answer. Second sentence', preview);
+        Voice.speakNextSentence();
+        Voice.stopSpeaking();
+        preview = Voice.streamReply('First answer. Second sentence. Third', preview);
+        Voice.finishReply('First answer. Second sentence. Third. Fourth', preview);
+        console.log(JSON.stringify([heard, Voice.speechQueue, Voice.isTalking()]));
+    """) == [['First answer', 'Second sentence'], [], False]
+
+
+def test_regional_voice_and_hindi_echo():
+    assert _run_js(r"""
+        Voice.language = 'en-IN';
+        Voice.local = true;
+        Voice.voices = ['en-US', 'en-IN', 'hi-IN'].map(lang => ({lang, localService:true}));
+        Voice.speak('अभी कितने बजे हैं');
+        console.log(JSON.stringify([Voice.selectVoice('Welcome').lang, Voice.utterance.voice.lang,
+                                    Voice.isEcho('कितने बजे'), Voice.isEcho('नया टैब')]));
+    """) == ['en-IN', 'hi-IN', True, False]
+
+
+def test_only_a_question_can_replace_a_streaming_answer():
+    assert _run_js(r"""
+        let sending = true, stops = 0;
+        async function stopReply() { stops++; }
+        Voice.live = true;
+        Voice.pilot = true;
+        Voice.streamReply('A long answer has started', null);
+        Voice.run('click settings');
+        const click = Voice.followUp;
+        Voice.run('what is the time');
+        console.log(JSON.stringify([click, Voice.followUp.command, stops, Voice.isTalking()]));
+    """) == [None, "what is the time", 1, False]

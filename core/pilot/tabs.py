@@ -1,7 +1,7 @@
 """Native tab commands for Windows Pilot. Keep UI Automation objects in one turn."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 import time
 
@@ -32,6 +32,7 @@ class Strip:
     name: str = ""
     add_button: object = None
     close_button: object = None
+    entries: dict = field(default_factory=dict, repr=False, compare=False)
 
 
 class ReviewClose(ValueError):

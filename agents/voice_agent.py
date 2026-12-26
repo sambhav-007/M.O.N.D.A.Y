@@ -151,7 +151,7 @@ class VoiceAgent:
         ).as_dict()
 
     def listen(self, timeout_seconds: int = 5, engine: str = "auto", *,
-               device: str = "", pause: int | None = None) -> Dict[str, Any]:
+               device: str = "", pause: int | None = None, language: str = "en") -> Dict[str, Any]:
         """One-shot push to talk. Keep the audio in memory and finish at the first pause."""
         from voice import live, stt
 
@@ -161,7 +161,7 @@ class VoiceAgent:
         audio = bytearray()
         try:
             online = engine.lower() == "google"
-            decoder = None if online else live.Utterances(pause=pause, engine=engine.lower())
+            decoder = None if online else live.Utterances(pause=pause, engine=engine.lower(), language=language)
             transcript = ""
             limit = min(max(int(timeout_seconds), 1), 20) * 1000
             frames = live.microphone_frames(stop, device=device) if device else live.microphone_frames(stop)
@@ -182,7 +182,8 @@ class VoiceAgent:
                 import speech_recognition as sr
                 recog = sr.Recognizer()
                 recog.operation_timeout = 6
-                transcript = recog.recognize_google(sr.AudioData(bytes(audio), stt.SAMPLE_RATE, 2))
+                transcript = recog.recognize_google(sr.AudioData(bytes(audio), stt.SAMPLE_RATE, 2),
+                                                    language="en-US" if language == "en" else language)
             if not transcript:
                 return AgentResult.failed("I didn't hear any speech.", error="NO_SPEECH").as_dict()
             label = "google_web_speech" if online else decoder.engine

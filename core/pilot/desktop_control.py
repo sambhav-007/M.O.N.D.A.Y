@@ -23,6 +23,8 @@ _VK = {
     "esc": 0x1B,
     "escape": 0x1B,
     "tab": 0x09,
+    "plus": 0xBB,
+    "minus": 0xBD,
     "space": 0x20,
     "backspace": 0x08,
     "delete": 0x2E,
@@ -111,7 +113,7 @@ CURSOR: dict[str, Any] = {
 
 
 def aim(el: Any) -> None:
-    """Pilot: lock the cursor's brackets onto a control before acting on it."""
+    """Remember the bounds for a brief highlight after pointing at a control."""
     if GLIDE and el.w and el.h:
         CURSOR.update(
             target=(el.x - el.w / 2, el.y - el.h / 2, el.x + el.w / 2, el.y + el.h / 2),
@@ -120,7 +122,7 @@ def aim(el: Any) -> None:
 
 
 def _glide(x: int, y: int, guard) -> None:
-    """Fly the pointer and Pilot's cursor to (x, y) on a short arc: 250-450 ms."""
+    """Glide to the requested point in 250–450 ms, checking for interruption at each step."""
     from .cursor_render import flight
 
     pt = (ctypes.c_long * 2)()
@@ -332,6 +334,7 @@ def _tab_strip(win):
     req.TreeFilter = iu.RawViewCondition
     box = win.BoundingRectangle
     ids, active, add, close = set(), {}, [], {}
+    entries = {}
     active_center = None
     stack = [(win.Element.BuildUpdatedCache(req), None)]
     while stack:
@@ -343,10 +346,12 @@ def _tab_strip(win):
             parent_tab = _runtime_id(element)
             if parent_tab:
                 ids.add(parent_tab)
+                # Chrome appends a changing memory estimate to the spoken title.
+                title = re.sub(r" - Memory usage - [\d.,]+\s*[KMGT]?B$", "",
+                               element.CachedName or "", flags=re.I)
+                entries[parent_tab] = (title, element)
                 if element.GetCachedPropertyValue(selected_prop) and not element.CachedIsOffscreen:
-                    # Chrome appends a changing memory estimate to the spoken title.
-                    active[parent_tab] = re.sub(r" - Memory usage - [\d.,]+\s*[KMGT]?B$", "",
-                                                element.CachedName or "", flags=re.I)
+                    active[parent_tab] = title
                     r = element.CachedBoundingRectangle
                     active_center = ((r.left + r.right) // 2, (r.top + r.bottom) // 2)
         elif kind == U.ControlType.ButtonControl and not element.CachedIsOffscreen:
@@ -362,7 +367,7 @@ def _tab_strip(win):
                     add.append((element, (r.left + r.right) // 2, (r.top + r.bottom) // 2))
         children = element.GetCachedChildren()
         if children:
-            stack.extend((children.GetElement(i), parent_tab) for i in range(children.Length))
+            stack.extend((children.GetElement(i), parent_tab) for i in reversed(range(children.Length)))
     current = next(iter(active)) if len(active) == 1 else None
     # Chromium exposes both its horizontal and vertical New Tab buttons, even
     # with one strip hidden. Use only a button aligned with the selected tab.
@@ -373,17 +378,17 @@ def _tab_strip(win):
         if len(aligned) == 1:
             new = aligned[0]
     return Strip(frozenset(ids), current, active.get(current, ""),
-                 new, close.get(current))
+                 new, close.get(current), entries)
 
 
-def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]:
+def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False, *, reading=None) -> list[_El]:
     """The window's items, page first. *unnamed* also keeps clickable controls with no
     name so Pilot can check their automation IDs. That read is never cached."""
     from uiautomation import uiautomation as U
 
     hwnd, now = win.NativeWindowHandle, time.monotonic()
     hit = _CACHE.get(hwnd)
-    if hit and not fresh and not unnamed and now - hit[0] < _TTL_S:
+    if hit and not fresh and not unnamed and reading is None and now - hit[0] < _TTL_S:
         return hit[1]
     iu = U._AutomationClient.instance().IUIAutomation
     req = iu.CreateCacheRequest()
@@ -415,6 +420,9 @@ def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]
             )
             in_page = in_page or (kind == "DocumentControl" and on_screen)
             name, local = e.CachedName or "", e.CachedLocalizedControlType or ""
+            if (reading is not None and on_screen and name and not e.CachedIsPassword
+                    and kind in {"TextControl", "HyperlinkControl"} and len(reading) < 100):
+                reading.append((in_page, " ".join(name.split())[:300]))
             if not name and kind in {"ButtonControl", "SplitButtonControl", "MenuItemControl"}:
                 # Screen readers often get icon labels through UIA HelpText.
                 name = (e.CachedHelpText or "").strip()[:120]
@@ -462,7 +470,7 @@ def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]
     except Exception:  # noqa: BLE001, S110 - partial is better than nothing
         pass
     els = web + els
-    if not fresh and not unnamed:
+    if not fresh and not unnamed and reading is None:
         _CACHE[hwnd] = (now, els)
     return els
 

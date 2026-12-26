@@ -733,7 +733,7 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
 
     def _exec_pilot_click(self, snapshot):
         return pilot.handle(self.conversation.pilot, "approved click", _event_sink(None),
-                            approved_click=snapshot)["execution_result"]
+                            approval=self.require_tier2_approval, approved_click=snapshot)["execution_result"]
 
     def _resolve_clarification(self, user_response: str) -> Dict[str, Any]:
         """Resumes a paused task using the user's answer.

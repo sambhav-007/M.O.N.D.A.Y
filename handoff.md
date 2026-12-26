@@ -1,15 +1,19 @@
 # M.O.N.D.A.Y — Session Handoff
 
-_Last updated: 2026-12-22. Machine: Windows 11 Home, user `sambh`._
+_Last updated 2026-12-25. Machine runs Windows 11 Home, user `sambh`._
 
 > **Read this first.** `MONDAY_TECHNICAL.md` § *Status & Known Limitations* is the
 > authoritative statement of what works and what does not. This file is a running
 > log and parts of it age badly — several items below are struck through because
 > they turned out to be stale or simply wrong.
 
+## December 2026 · Guided Pilot and local screen reading
+
+The [Pilot plan](PILOT_PLAN.md) and [runtime guide](reports/intelligence_upgrade.md#guided-pilot) cover new commands and limits. Start with `core/pilot/navigation.py` for websites, visible positions and named tabs, `perception.py` for reading, `goals.py` for follow-up approval steps and `lessons.py` for explicitly taught routines. The audio pipeline stays continuous. Screen and label interpretation use local services only. Browser searches submit the phrase to the requested site. Routine state is discarded when Pilot exits. Do not log page content or reuse an approval between steps.
+
 ## December 2026 · Local voice and Notepad
 
-[Voice setup and replay checks](reports/intelligence_upgrade.md#local-voice-and-response-time) supersede the older browser and microphone notes below. Desktop voice uses Vosk previews and a local faster-whisper English model for final commands. Install the weights with `py -3.12 -m voice.whisper_stt --install` on new machines. The microphone panel identifies the active engine. Use the arrow next to Voice for input selection, an eight-second volume check and the end-of-speech pause. Pilot can write the last generated reply into a verified blank Notepad editor. New conversations clear that reply.
+[Voice setup and replay checks](reports/intelligence_upgrade.md#local-voice-and-response-time) supersede the older browser and microphone notes below. Desktop voice uses streaming Vosk, local faster-whisper and a bounded background decoder. See `voice/live.py` for endpoint detection, `voice/commands.py` for exact aliases and `voice/context.py` for the Pilot vocabulary. English is the default. Install optional regional previews with `py -3.12 -m voice.stt --install-regional` and experimental Hindi support with `py -3.12 -m voice.whisper_stt --install-multilingual`. Use `py -3.12 -m reports.voice_accuracy --paced` to replay English speech at microphone speed. Install the weights with `py -3.12 -m voice.whisper_stt --install` on new machines. The microphone panel identifies the active engine. Use the arrow next to Voice for input selection, an eight-second volume check and the end-of-speech pause. Pilot can write the last generated reply into a verified blank Notepad editor. New conversations clear that reply.
 
 ## December 2026 · Continuous Pilot voice and confirmations
 

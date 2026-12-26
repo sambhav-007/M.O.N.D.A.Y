@@ -328,7 +328,7 @@ class LlmStage:
         return True
 
     def prewarm(self):
-        """Load installed local weights without generating or logging a turn."""
+        """Warm local generation with one discarded token and no user data."""
         if not self.available():
             return False
         model = os.getenv("MONDAY_ANSWER_MODEL") or self.model
@@ -338,11 +338,14 @@ class LlmStage:
             import ollama
 
             client = ollama.Client(host=self.host, timeout=FIRST_CALL_TIMEOUT, trust_env=False)
-            client.generate(model=model, prompt="", keep_alive="15m")
+            # An empty prompt loads the weights but leaves first inference
+            # (including GPU initialization) on the first spoken request.
+            client.generate(model=model, system=dialogue.ANSWER, prompt="Ready.",
+                            options={"num_predict": 1, "temperature": 0.0}, keep_alive="15m")
         except Exception:
             return False  # The next user request still gets the cold-start timeout.
-        self._last_call = time.monotonic()
-        self._warm_model = model
+        # The first real turn may use a different prompt shape or tools.
+        # Only choose() can establish the shorter timeout for that model.
         return True
 
     @property

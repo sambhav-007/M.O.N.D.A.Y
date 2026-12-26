@@ -4,6 +4,7 @@
 """Continuous 16 kHz local speech recognition. No files and no remote recognition."""
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 import os
@@ -13,7 +14,7 @@ from time import monotonic
 
 import numpy as np
 
-from voice import stt, whisper_stt
+from voice import commands, stt, whisper_stt
 
 FRAME_MS = 40
 SAMPLES = stt.SAMPLE_RATE * FRAME_MS // 1000
@@ -71,7 +72,10 @@ def stream_options(start):
         raise ValueError("Invalid input")
     if pause is not None and (type(pause) is not int or not 280 <= pause <= 1100):
         raise ValueError("Invalid end-of-speech pause")
-    return {"device": device, "pause": pause, "meter_only": options["command"] == "test"}
+    language = options.get("language", "en")
+    if language not in commands.LANGUAGES:
+        raise ValueError("Unsupported voice language")
+    return {"device": device, "pause": pause, "language": language, "meter_only": options["command"] == "test"}
 
 
 def level(pcm):
@@ -88,19 +92,61 @@ def silence_ms():
         return 440
 
 
+def rumble_filter():
+    """Attenuate steady mains hum and low fan rumble. Carry filter state across frames."""
+    from scipy.signal import butter, sosfilt
+
+    sections = butter(3, 90, "highpass", fs=stt.SAMPLE_RATE, output="sos")
+    state = np.zeros((len(sections), 2))
+
+    def filter_frame(pcm):
+        nonlocal state
+        signal, state = sosfilt(sections, np.frombuffer(pcm, dtype="<i2"), zi=state)
+        return np.rint(signal).clip(-32768, 32767).astype("<i2").tobytes()
+
+    return filter_frame
+
+
+def _final(text, path, pause, started):
+    if not text:
+        return {"type": "discard", "reason": "Speech unclear. Say Monday and try again."}
+    return {"type": "final", "text": text, "path": path, "pause_ms": pause,
+            "recognition_ms": pause + round((monotonic() - started) * 1000)}
+
+
 class Utterances:
     """Hold the quiet lead-in and end speech on silence, independent of a wall clock."""
 
-    def __init__(self, decoder=None, pause=None, *, engine="auto"):
+    def __init__(self, decoder=None, pause=None, *, engine="auto", language="en", context=None, executor=None):
         # An injected decoder is self-contained (used for replay and tests).
-        self.whisper = whisper_stt.load() if decoder is None and engine != "vosk" else None
+        self.context = context
+        self.language = language
+        self.executor = executor
+        self.early = None
+        self.whisper = None
+        if decoder is None and engine != "vosk":
+            self.whisper = whisper_stt.load(language) if language == "hi-IN" else whisper_stt.load()
+        if language == "hi-IN" and self.whisper is None:
+            raise VoiceError("NO_MODEL", "Hindi needs multilingual Whisper. Run py -3.12 -m voice.whisper_stt --install-multilingual and select Auto speech.")
         self.decoder = decoder
-        if decoder is None and stt.vosk_available():
+        self.hindi_decoder = None
+        regional = stt.regional_model(language)
+        if decoder is None and (regional or stt.vosk_available()):
             try:
-                self.decoder = stt.new_decoder()
+                self.decoder = stt.new_decoder(path=regional) if regional else stt.new_decoder()
+                if self.whisper is not None:
+                    self.decoder.SetWords(True)
             except Exception:
+                self.decoder = None
                 if self.whisper is None:
                     raise
+        if language == "hi-IN" and regional and self.decoder is not None:
+            try:
+                verifier = stt.new_decoder(path=regional)
+                verifier.SetGrammar(json.dumps(commands.HINDI_GRAMMAR, ensure_ascii=False))
+                self.hindi_decoder = verifier
+            except (ValueError, RuntimeError, AttributeError):
+                pass  # Some custom acoustic models have a static decoding graph.
         if self.whisper is None and self.decoder is None:
             raise VoiceError("NO_MODEL", "Install the local Whisper or Vosk model, or use browser recognition.")
         self.engine = "whisper" if self.whisper is not None else "vosk"
@@ -110,9 +156,77 @@ class Utterances:
         self.levels = deque(maxlen=2000 // FRAME_MS)
         self.quiet = self.frames = 0
         self.end_after = pause or silence_ms()
+        self.adaptive = pause is None and not os.getenv("MONDAY_VOICE_SILENCE_MS")
+        self.confident = True
+        self.pilot = False
         self.level = 0.0
         self.partial = ""
         self.parts = []
+        self.hindi_parts = []
+
+    def _part(self, raw):
+        result = json.loads(raw)
+        text = result.get("text", "").strip()
+        if text:
+            self.parts.append(text)
+            words = result.get("result", [])
+            self.confident &= (" ".join(w.get("word", "") for w in words) == text
+                               and all(w.get("conf", 0) >= .93 for w in words))
+
+    def _overlap(self, short):
+        # Use the silence window for inference, never for dispatch. Capture and
+        # endpoint detection keep running. Any resumed speech invalidates this pass.
+        if self.early is not None and not self.quiet:
+            self.early.cancel()
+            self.early = None
+        if (not self.executor or not self.adaptive or self.whisper is None or short
+                or self.hindi_decoder is not None
+                or self.quiet != 200 or self.frames < 15):
+            return
+        audio = bytes(self.audio) + bytes((self.end_after - self.quiet) * stt.SAMPLE_RATE * 2 // 1000)
+        pilot = self.pilot
+
+        def decode():
+            labels = self.context.labels() if pilot and self.context else ()
+            return whisper_stt.candidate(self.whisper, audio, language=self.language, labels=labels)
+
+        self.early = self.executor.submit(decode)
+
+    def _finish(self):
+        started = monotonic()
+        if self.decoder is not None:
+            self._part(self.decoder.FinalResult())
+        text = " ".join(self.parts)
+        pause = self.quiet
+        restricted = ""
+        if self.hindi_decoder is not None:
+            self.hindi_parts.append(json.loads(self.hindi_decoder.FinalResult()).get("text", ""))
+            restricted = " ".join(self.hindi_parts).strip()
+            matched = commands.hindi_consensus(text, restricted)
+            if matched and "pilot" not in matched.lower():
+                return _final(matched, "hindi", pause, started)
+        if self.whisper is None:
+            return _final(commands.normalize(text), "vosk", pause, started)
+        if (self.language != "hi-IN" and self.confident and self.partial == text
+                and commands.fast_command(text, self.pilot)):
+            return _final(text, "fast", pause, started)
+
+        # Capture immutable audio before clearing the session for the next request.
+        audio = bytes(self.audio)
+        pilot = self.pilot
+        early, self.early = self.early, None
+
+        def decode():
+            try:
+                initial = early.result() if early else None
+                labels = self.context.labels() if pilot and self.context and not early else ()
+                checked = whisper_stt.command(self.whisper, audio, text, language=self.language,
+                                              labels=labels, initial=initial, restricted=restricted)
+            except Exception as exc:
+                raise VoiceError("STT_FAILED", "Local speech recognition failed. Restart Voice and try again.") from exc
+            return _final(checked, "whisper", pause, started)
+
+        return self.executor.submit(decode) if self.executor else decode()
 
     def feed(self, pcm):
         self.level = level(pcm)
@@ -126,6 +240,7 @@ class Utterances:
             if self.level < max(85, self.noise * 2.4):
                 self.noise = self.noise * .95 + self.level * .05
                 return
+            self.pilot = bool(self.context and self.context.active())
             pcm = b"".join(self.pre)
             self.pre.clear()
         self.frames += 1
@@ -134,37 +249,41 @@ class Utterances:
             self.audio.extend(pcm)
         boundary = self.decoder is not None and self.decoder.AcceptWaveform(pcm)
         if boundary:
-            part = json.loads(self.decoder.Result()).get("text", "").strip()
+            self._part(self.decoder.Result())
+        if self.hindi_decoder is not None and self.hindi_decoder.AcceptWaveform(pcm):
+            part = json.loads(self.hindi_decoder.Result()).get("text", "")
             if part:
-                self.parts.append(part)
+                self.hindi_parts.append(part)
         if self.frames * FRAME_MS >= 20000:
+            if self.hindi_decoder is not None:
+                self.hindi_decoder.Reset()
             if self.decoder is not None:
                 self.decoder.Reset()
             self.clear()
             return {"type": "discard", "reason": "Speech was too long. Try a shorter request."}
-        if self.quiet >= self.end_after:
-            tail = json.loads(self.decoder.FinalResult()).get("text", "") if self.decoder is not None else ""
-            text = " ".join([*self.parts, tail]).strip()
+        short = (self.adaptive and self.whisper is not None and self.language != "hi-IN"
+                 and commands.fast_command(self.partial, self.pilot))
+        self._overlap(short)
+        if self.quiet >= (320 if short else self.end_after):
             try:
-                if self.whisper is not None:
-                    text = whisper_stt.command(self.whisper, self.audio, text)
-            except Exception as exc:
-                raise VoiceError("STT_FAILED", "Local speech recognition failed. Restart Voice and try again.") from exc
+                return self._finish()
             finally:
                 self.clear()
-            if text:
-                return {"type": "final", "text": text}
-            return {"type": "discard", "reason": "Speech unclear. Say Monday and try again."}
-        elif self.decoder is not None and self.frames % 4 == 0:
+        if self.decoder is not None and self.frames % 4 == 0:
             partial = json.loads(self.decoder.PartialResult()).get("partial", "").strip()
             if partial and partial != self.partial:
                 self.partial = partial
-                return {"type": "partial", "text": partial}
+                return {"type": "partial", "text": commands.normalize(partial, self.language)}
 
     def clear(self):
+        if self.early is not None:
+            self.early.cancel()
+            self.early = None
         self.frames = self.quiet = 0
         self.audio.clear()
         self.parts.clear()
+        self.hindi_parts.clear()
+        self.confident = True
         self.pre.clear()
         self.partial = ""
 
@@ -213,6 +332,7 @@ def microphone_frames(stop, device=""):
     device = input_device(device)
     rate, channels = input_format(sd, device)
     convert = frame_converter(rate, channels)
+    filter_frame = rumble_filter()
     blocksize = rate * FRAME_MS // 1000
     frames = Queue(maxsize=100)  # Capture continues during the final local decode.
     dropped = Event()
@@ -241,16 +361,33 @@ def microphone_frames(stop, device=""):
                     raise VoiceError("LOST_DEVICE", "Microphone disconnected. Reconnecting.")
                 continue
             last = monotonic()
-            yield convert(block)
+            yield filter_frame(convert(block))
 
 
-def listen(stop, publish, *, source=None, decoder=None, device="", pause=None, meter_only=False):
+def listen(stop, publish, *, source=None, decoder=None, device="", pause=None, meter_only=False,
+           language="en", context=None):
     """One owner per microphone. Only the requesting console sees interim text."""
     if not MIC_LOCK.acquire(blocking=False):
         publish({"type": "error", "code": "BUSY", "message": "The microphone is in use in another window."})
         return
+    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="monday-decode")
+    pending = deque()
+
+    def flush(wait=False):
+        # Deliver finals in capture order. An interim from a new utterance must
+        # never arm the wake word or confirm a prompt for an older one.
+        while pending and not stop.is_set():
+            item = pending[0]
+            if not isinstance(item, dict):
+                if not wait and not item.done():
+                    break
+                item = item.result()
+            pending.popleft()
+            if not stop.is_set():
+                publish(item)
+
     try:
-        session = None if meter_only else Utterances(decoder, pause)
+        session = None if meter_only else Utterances(decoder, pause, language=language, context=context, executor=worker)
         if stop.is_set():
             return
         ready = False
@@ -272,8 +409,15 @@ def listen(stop, publish, *, source=None, decoder=None, device="", pause=None, m
                 result = session.feed(block)
                 if stop.is_set():
                     return
-                if result:
-                    publish(result)
+                flush()
+                if isinstance(result, dict) and result["type"] == "partial":
+                    if not pending:
+                        publish(result)
+                elif result:
+                    if len(pending) >= 3:
+                        raise VoiceError("OVERRUN", "Recognition fell behind. Reconnecting.")
+                    pending.append(result)
+                    flush()
                 rms = session.level
             peak = max(peak, rms)
             now = monotonic()
@@ -283,6 +427,7 @@ def listen(stop, publish, *, source=None, decoder=None, device="", pause=None, m
             if meter_only and index * FRAME_MS >= 8000:
                 publish({"type": "complete", "peak": min(100, round(maximum / 30))})
                 return
+        flush(wait=True)
     except VoiceError as exc:
         publish({"type": "error", "code": exc.code, "message": str(exc)})
     except ImportError:
@@ -291,4 +436,5 @@ def listen(stop, publish, *, source=None, decoder=None, device="", pause=None, m
         publish({"type": "error", "code": "MIC_FAILED",
                  "message": f"Check the default microphone and local voice model ({type(exc).__name__})."})
     finally:
+        worker.shutdown(wait=False, cancel_futures=True)
         MIC_LOCK.release()

@@ -1,17 +1,9 @@
 # Adapted from OpenUltron, Copyright 2026 Nitish. Apache-2.0. See LICENSE and NOTICE.
-# M.O.N.D.A.Y. changes: idle follow mode, timed visibility, Win32 handle checks and transparent Presence entity.
-"""Pilot's floating AI cursor on screen (Windows): a small click-through, always-on-top
-layered window that follows desktop_control.CURSOR and draws it with cursor_render.
-
-It runs in the server process, where the clicks happen, in its own thread, so it reads
-the cursor state directly. Per-pixel alpha through UpdateLayeredWindow, so the glow and
-the chip blend over any app. It never takes focus and clicks go straight through it.
-ponytail: one window that moves with the dart; a target bigger than it is clipped.
-"""
+# M.O.N.D.A.Y. changes: cached cursor marker, timed visibility and transparent Presence entity.
+"""Click-through Windows overlays for Pilot's pointer and top-centre status."""
 
 from __future__ import annotations
 
-import collections
 import ctypes
 import ctypes.wintypes as w
 import logging
@@ -19,15 +11,11 @@ import threading
 import time
 
 import numpy as np
-from PIL import Image
 
 from . import cursor_render as cr, pilot_entity, desktop_control as dc
 
 logger = logging.getLogger(__name__)
 
-BOX = (560, 240)  # the window, at 100 % scale
-TIP = (70, 60)  # where the dart's tip sits inside it
-LINGER_S = 2.5  # the "done" chip stays this long after a run
 _thread: threading.Thread | None = None
 
 
@@ -91,6 +79,13 @@ def _visible():
     return not dc.CURSOR["hidden"] and (running or active)
 
 
+def _pointer_position(user32):
+    point = w.POINT()
+    if user32.GetCursorPos(ctypes.byref(point)):
+        return point.x, point.y
+    return None  # No accessible input desktop, e.g. while the session is locked.
+
+
 def _run(entity=False) -> None:
     try:
         _loop(entity)
@@ -121,9 +116,9 @@ def _loop(entity) -> None:  # noqa: PLR0915
     if not hwnd:
         raise ctypes.WinError()
     k = (u32.GetDpiForWindow(hwnd) or 96) / 96
-    dims = (pilot_entity.W, pilot_entity.H) if entity else BOX
+    dims = (pilot_entity.W, pilot_entity.H) if entity else cr.BOX
     bw, bh = round(dims[0] * k), round(dims[1] * k)
-    tx, ty = TIP[0] * k, TIP[1] * k
+    tx, ty = (round(n * k) for n in cr.TIP)
 
     u32.GetDC.restype = w.HDC
     g32.CreateCompatibleDC.restype = w.HDC
@@ -139,18 +134,20 @@ def _loop(entity) -> None:  # noqa: PLR0915
     blend = _Blend(0, 0, 255, 1)  # AC_SRC_ALPHA: per-pixel
     size, origin = w.SIZE(bw, bh), w.POINT(0, 0)
 
-    trail: collections.deque[tuple[float, float]] = collections.deque(maxlen=14)
+    last_frame = last_position = None
     shown = False
     msg = w.MSG()
     while True:
         while u32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
             u32.TranslateMessage(ctypes.byref(msg))
             u32.DispatchMessageW(ctypes.byref(msg))
-        if not _visible():
+        visible = _visible()
+        position = _pointer_position(u32) if visible and not entity else None
+        if not visible or (not entity and position is None):
             if shown:
                 u32.ShowWindow(hwnd, 0)
                 shown = False
-                trail.clear()
+                last_frame = last_position = None
             time.sleep(0.05)
             continue
 
@@ -160,53 +157,27 @@ def _loop(entity) -> None:  # noqa: PLR0915
             status = owner.status() if owner is not None else "Ready"
             if running:
                 c = dc.CURSOR
-                status = f"Working · {c['verb']} {c['label']}".strip()
+                detail = f"Typing {c['typed']}" if c["typed"] else f"{c['verb']} {c['label']}"
+                status = f"Working · {detail}".strip()
             img = pilot_entity.render(status, 0, time.monotonic(), k,
                                       owner.entity_frame if owner is not None else None)
         else:
-            c, now = dc.CURSOR, time.time()
-            if not running:
-                pt = w.POINT()
-                u32.GetCursorPos(ctypes.byref(pt))
-                c.update(x=pt.x, y=pt.y)
-                if now >= c["linger"]:
-                    c.update(state="idle", verb="M", label="PILOT", step=0, typed="", target=None)
-            x, y = c["x"], c["y"]
-            if not trail or trail[-1] != (x, y):
-                trail.append((x, y))
-            elif len(trail) > 1:
-                trail.popleft()  # still: the trail shrinks away
-            ripple = (now - c["click_t"]) / 0.45
-            ripple = ripple if 0 <= ripple <= 1 else -1.0
-            state = c["state"]
-            if state == "click" and ripple < 0:
-                state = "idle"
-            target = c["target"]
-            lock = min(1.0, (now - c["target_t"]) / 0.25) if target else 0.0
+            # Follow the actual hotspot, including when Windows changes the
+            # cursor shape. Drawing must never write back into the controller.
+            frame = cr.feedback(dc.CURSOR.copy(), position, time.time(), k)
+            ox, oy = position[0] - tx, position[1] - ty
+            if frame == last_frame and position == last_position:
+                time.sleep(1 / 60)
+                continue
+            last_position = position
+            img = None if last_frame == frame else cr.render(k, *frame)
+            last_frame = frame
 
-            ox, oy = x - tx, y - ty  # the window's top-left on screen
-            img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-            cr.draw_overlay(
-                img,
-                k,
-                tip=(tx, ty),
-                state=state,
-                t=now,
-                trail=[(px - ox, py - oy) for px, py in list(trail)[:-1]],
-                target=target
-                and tuple(v - o for v, o in zip(target, (ox, oy, ox, oy), strict=True)),
-                lock=lock,
-                ripple=ripple,
-                label=c["label"],
-                verb=c["verb"],
-                typed=c["typed"],
-            )
-        a = np.asarray(img, dtype=np.uint16)
-        alpha = a[..., 3:4]
-        bgra = np.concatenate([a[..., 2::-1] * alpha // 255, alpha], axis=2).astype(
-            np.uint8
-        )
-        ctypes.memmove(bits, bgra.tobytes(), bw * bh * 4)
+        if img is not None:
+            a = np.asarray(img, dtype=np.uint16)
+            alpha = a[..., 3:4]
+            bgra = np.concatenate([a[..., 2::-1] * alpha // 255, alpha], axis=2).astype(np.uint8)
+            ctypes.memmove(bits, bgra.tobytes(), bw * bh * 4)
         pos = w.POINT(round(ox), round(oy))
         updated = u32.UpdateLayeredWindow(
             hwnd,
@@ -224,8 +195,4 @@ def _loop(entity) -> None:  # noqa: PLR0915
         if not shown:
             u32.ShowWindow(hwnd, 8)  # SW_SHOWNA: show without taking focus
             shown = True
-        if entity:
-            time.sleep(1 / pilot_entity.FPS)
-        else:
-            moving = state in ("flying", "click", "thinking") or len(trail) > 1
-            time.sleep(1 / 60 if moving else 1 / 24)
+        time.sleep(1 / pilot_entity.FPS if entity else 1 / 60)

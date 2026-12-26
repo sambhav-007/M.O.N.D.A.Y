@@ -241,6 +241,12 @@
     <label for="mic-input">INPUT DEVICE</label>
     <select id="mic-input" onchange="Microphone.change()" aria-describedby="mic-rate"></select>
     <p id="mic-rate" style="color:var(--gold-soft)" hidden></p>
+    <label for="mic-language">SPEECH LANGUAGE</label>
+    <select id="mic-language" onchange="Microphone.change()">
+      <option value="en">English</option>
+      <option value="en-IN">English (India)</option>
+      <option value="hi-IN">Hinglish · Hindi and English (experimental)</option>
+    </select>
     <label for="mic-pause">PAUSE AFTER SPEECH</label>
     <select id="mic-pause" onchange="Microphone.change()">
       <option value="">Default</option>
@@ -664,6 +670,12 @@
       engine: '',
       device: '',
       pause: null,
+      language: 'en',
+      speechEpoch: 0,
+      hushingUntil: 0,
+      streamingReply: false,
+      followUp: null,
+      lastRecognition: '',
       local: false,
       socket: null,
       retries: 0,
@@ -678,9 +690,16 @@
       hearing: false,
       micError: false,
 
+      syncPilot() {
+        if (this.pilot && this.socket?.readyState === 1 && typeof pilotSession !== 'undefined' && pilotSession)
+          this.socket.send(JSON.stringify({conversation_id: conversationId, pilot_session: pilotSession}));
+      },
+
       setPilot(enabled) {
         if (this.pilot === enabled) return;
         this.pilot = enabled;
+        this.followUp = null;
+        this.syncPilot();
         const hint = document.getElementById('pilot-hint');
         if (hint) hint.innerText = enabled ? 'Say “Pilot off” to exit' : 'Try “Monday, what time is it?”';
         this.heardSpeech(false);
@@ -743,12 +762,17 @@
         this.voices = window.speechSynthesis.getVoices();
       },
 
-      selectVoice() {
+      selectVoice(sentence = '') {
         const voices = this.voices.length
           ? this.voices
           : (typeof window.speechSynthesis.getVoices === 'function'
             ? window.speechSynthesis.getVoices()
             : []);
+        const language = /[\u0900-\u097f]/.test(sentence) ? 'hi-in' : this.language === 'en' ? '' : 'en-in';
+        if (language) {
+          const regional = voices.find(v => v.lang?.toLowerCase().replace('_', '-') === language && (!this.local || v.localService));
+          if (regional) return regional;
+        }
         if (this.local) {
           const local = voices.find(v => v.localService && /^en(-|_)/i.test(v.lang));
           if (local) return local;
@@ -785,7 +809,7 @@
         const rec = new SR();
         rec.continuous = true;
         rec.interimResults = true;
-        rec.lang = 'en-US';
+        rec.lang = this.language === 'en' ? 'en-US' : this.language;
         rec.maxAlternatives = 5;
 
         rec.onstart = () => {
@@ -826,8 +850,8 @@
             && text.trim().split(/\s+/).length <= 5) return false;
         const recent = this.lastSpoken || (Date.now() < this.echoUntil ? this.lastEcho : '');
         if (!recent) return false;
-        const said = recent.toLowerCase().replace(/[^a-z0-9 ]/g, '');
-        const heard = text.toLowerCase().replace(/[^a-z0-9 ]/g, '');
+        const said = recent.toLowerCase().replace(/[^\p{L}\p{M}0-9 ]/gu, '');
+        const heard = text.toLowerCase().replace(/[^\p{L}\p{M}0-9 ]/gu, '');
         if (!heard) return false;
         if ((' ' + said + ' ').includes(' ' + heard + ' ')) return true;
         // Adapted from OpenUltron assistant_tools.is_own_echo (Apache-2.0, core/pilot/NOTICE).
@@ -890,6 +914,19 @@
         const text = (finals.length ? finals : interim).join(' ').trim();
         if (!text || this.isEcho(text)) return;
         const after = this.afterWakeWord(text);
+        // Allow a short interruption without a wake word. This only silences
+        // playback. Never route an interim, or an unaddressed command, to Pilot.
+        if (/^(?:stop(?: talking| speaking)?|quiet|be quiet|enough|pause speech|chup ho jao|चुप हो जाओ)[.!?]*$/i.test(after ?? text)
+            && (this.isTalking() || Date.now() < this.hushingUntil)) {
+          if (this.isTalking()) this.stopSpeaking();
+          this.hushingUntil = finals.length ? 0 : Date.now() + 2500;
+          if (finals.length) {
+            this.disarm();
+            this.heardSpeech(false);
+            this.idle();
+          }
+          return;
+        }
         if (after === null && !this.awake && !this.awaitingReply && !this.pilot) return;
         if (this.pilot) this.heardSpeech(!finals.length);
         this.maybeBargeIn(text);
@@ -900,7 +937,7 @@
           }
           if (after !== '') {
             if (this.awake || this.awaitingReply) this.extendWake();
-            this.caption(this.engine === 'whisper' ? 'Listening…' : '🎙️ ' + (after ?? text));
+            this.caption('Hearing “' + (after ?? text) + '”…');
           }
           return;
         }
@@ -969,6 +1006,14 @@
           if (/^write (?:this|that|it) in Notepad$/i.test(command)) {
             this.queuedNote = true;
             this.caption('Waiting for the answer before writing to Notepad…');
+          } else if (this.streamingReply && !this.followUp && !this.waitingApproval && !this.choosingControl &&
+                     /^(?:what|when|where|who|how|why|which|explain|describe|tell me|summarize)\b/i.test(command)) {
+            // A new question can interrupt a generated answer. Never defer
+            // clicks, approvals or dictation until a later desktop state.
+            this.stopSpeaking();
+            const next = this.followUp = {command, expires: Date.now() + 5000};
+            this.caption('Switching to “' + command + '”…');
+            stopReply().catch(() => { if (this.followUp === next) this.followUp = null; });
           } else {
             this.caption(this.pilot ? 'Working. Say “stop” to interrupt.' : 'Still answering. Say “Monday, stop” or try again when I finish.');
           }
@@ -999,7 +1044,7 @@
           'service-not-allowed': 'Speech recognition is blocked by the browser.',
           'audio-capture': 'No microphone is available.',
           network: 'Speech recognition service is unavailable — check your connection and retry.',
-          'language-not-supported': 'English speech recognition is unavailable in this browser.',
+          'language-not-supported': 'The selected speech language is unavailable in this browser.',
         };
         const message = messages[event.error]
           || `Speech recognition failed (${event.error || 'unknown error'}).`;
@@ -1011,6 +1056,12 @@
         clearTimeout(this.restartTimer);
         this.paint();
         this.restartTimer = setTimeout(() => this.start(), 350);
+      },
+
+      timing(event) {
+        const names = {fast:'Fast local', whisper:'Whisper', vosk:'Vosk', hindi:'Hindi'};
+        return Number.isFinite(event.recognition_ms)
+          ? (names[event.path] || 'Local') + ' · ' + event.recognition_ms + ' ms including ' + event.pause_ms + ' ms pause' : '';
       },
 
       openLocal() {
@@ -1028,9 +1079,10 @@
         }
         socket.onopen = () => {
           if (this.socket !== socket) return;
-          socket.send(this.device || this.pause
-            ? JSON.stringify({command: 'start', device: this.device, pause: this.pause})
+          socket.send(this.device || this.pause || this.language !== 'en' || typeof conversationId !== 'undefined'
+            ? JSON.stringify({command: 'start', device: this.device, pause: this.pause, language: this.language})
             : 'start');
+          this.syncPilot();
         };
         socket.onmessage = ({data}) => {
           if (this.socket !== socket) return;
@@ -1063,6 +1115,10 @@
             this.shutdown();
             this.caption(event.message + (this.rec ? ' Shift-click Voice for browser recognition.' : ''));
           } else if (this.recognizing && ['partial', 'final'].includes(event.type)) {
+            if (event.type === 'final') {
+              this.lastRecognition = this.timing(event);
+              if (typeof Microphone !== 'undefined' && Microphone.dialog.open) Microphone.paint();
+            }
             this.processOfflineTranscript(event.text, event.type === 'final');
           }
         };
@@ -1107,7 +1163,10 @@
       },
 
       shutdown() {
+        this.lastRecognition = '';
         this.live = this.recognizing = this.queuedNote = false;
+        this.followUp = null;
+        this.stopSpeaking();
         this.heardSpeech(false);
         this.disarm();
         clearTimeout(this.restartTimer);
@@ -1214,10 +1273,19 @@
         this.speakNextSentence();
       },
 
+      streamReply(spoken, preview) {
+        this.streamingReply = true;
+        if (preview && (this.speechEpoch !== preview.epoch || !spoken.startsWith(preview.text))) return preview;
+        const next = preview ? spoken.slice(preview.text.length).replace(/^[.\s]+/, '') : spoken;
+        if (next) this.speak(next, !!preview);
+        return {text: spoken, epoch: this.speechEpoch};
+      },
+
       finishReply(spoken, preview) {
         if (!preview) { this.speak(spoken); return; }
         // Never resume audio after the user has interrupted it.
-        if (this.utterance !== preview.utterance) return;
+        if (preview.epoch !== undefined ? this.speechEpoch !== preview.epoch
+            : this.utterance !== preview.utterance) return;
         if (!spoken.startsWith(preview.text)) { this.speak(spoken); return; }
         const rest = spoken.slice(preview.text.length).replace(/^[.\s]+/, '');
         if (rest) this.speak(rest, true);
@@ -1234,7 +1302,7 @@
         }
         const sentence = this.speechQueue.shift();
         const u = new SpeechSynthesisUtterance(sentence);
-        u.voice = this.selectVoice();
+        u.voice = this.selectVoice(sentence);
         const variation = Math.min(0.025, sentence.length / 4000);
         u.rate = 0.93 + variation;
         u.pitch = 1.03 + (sentence.length % 7) * 0.006;
@@ -1250,6 +1318,7 @@
       },
 
       stopSpeaking() {
+        this.speechEpoch++;
         this.rememberEcho();
         this.utterance = null;
         if ('speechSynthesis' in window) window.speechSynthesis.cancel();
@@ -1303,6 +1372,7 @@
       dialog: document.getElementById('mic-settings'),
       input: document.getElementById('mic-input'),
       pause: document.getElementById('mic-pause'),
+      language: document.getElementById('mic-language'),
       info: document.getElementById('mic-info'),
       button: document.getElementById('mic-test'),
       phraseButton: document.getElementById('mic-phrase'),
@@ -1314,6 +1384,7 @@
         try {
           const stored = JSON.parse(localStorage.getItem('monday.audio') || '{}');
           if (/^[a-f0-9]{24}$/.test(stored.device)) Voice.device = stored.device;
+          if (['en','en-IN','hi-IN'].includes(stored.language)) Voice.language = stored.language;
           if ([320,440,680,920].includes(stored.pause)) Voice.pause = stored.pause;
         } catch {}
       },
@@ -1330,6 +1401,8 @@
           if (!response.ok) throw new Error(data.detail || 'Could not load audio inputs.');
           this.installed = data.model_installed;
           this.whisper = data.whisper;
+          this.multilingual = data.multilingual;
+          this.language.value = Voice.language;
           this.input.replaceChildren(new Option('Default microphone', ''));
           for (const device of data.inputs) {
             const rate = device.sample_rate ? ' · ' + (device.sample_rate / 1000) + ' kHz' : '';
@@ -1341,7 +1414,7 @@
             this.input.add(new Option('Unavailable · choose another input', Voice.device));
           }
           this.input.value = Voice.device;
-          this.pause.options[0].text = 'Default · ' + data.pause + ' ms';
+          this.pause.options[0].text = data.adaptive ? 'Adaptive · 320–440 ms' : 'Default · ' + data.pause + ' ms';
           this.pause.value = Voice.pause || '';
           this.loaded = true;
           this.paint();
@@ -1351,11 +1424,13 @@
       },
       change() {
         Voice.device = this.input.value;
+        Voice.language = this.language.value;
+        if (Voice.rec) Voice.rec.lang = Voice.language === 'en' ? 'en-US' : Voice.language;
         Voice.pause = Number(this.pause.value) || null;
         this.level(null);
         this.paint();
         try {
-          localStorage.setItem('monday.audio', JSON.stringify({device:Voice.device, pause:Voice.pause}));
+          localStorage.setItem('monday.audio', JSON.stringify({device:Voice.device, pause:Voice.pause, language:Voice.language}));
         } catch {
           this.info.innerText = 'Settings applied in this window only.';
         }
@@ -1365,19 +1440,23 @@
         const rateHint = document.getElementById('mic-rate');
         rateHint.hidden = !this.input.selectedOptions[0]?.dataset.lowRate;
         rateHint.innerText = rateHint.hidden ? '' : 'Speech can sound muffled on this input. Try a 16 kHz or higher option if available.';
-        this.input.disabled = this.pause.disabled = !this.loaded || Voice.live || testing || isPushToTalk;
+        this.input.disabled = this.language.disabled = this.pause.disabled = !this.loaded || Voice.live || testing || isPushToTalk;
         this.button.disabled = !this.loaded || isPushToTalk;
         this.button.innerText = Voice.live ? 'Turn off Voice' : testing ? 'Stop test' : 'Test volume';
         this.phraseButton.hidden = Voice.live || testing;
-        this.phraseButton.disabled = !this.loaded || !this.installed || isPushToTalk;
+        const hindi = Voice.language === 'hi-IN';
+        const installed = hindi ? this.multilingual : this.installed;
+        this.phraseButton.disabled = !this.loaded || !installed || isPushToTalk;
         if (!this.loaded || testing) return;
-        const whisper = Voice.live ? Voice.engine === 'whisper' : this.whisper;
+        const whisper = Voice.live ? Voice.engine === 'whisper' : hindi ? this.multilingual : this.whisper;
         document.getElementById('mic-engine').innerText = Voice.live && !Voice.local
-          ? 'Browser speech recognition' : whisper ? 'Whisper · Local English'
-          : this.installed ? 'Vosk · Local recognition' : 'No speech model installed';
+          ? 'Browser speech recognition' : whisper ? 'Whisper · ' + this.language.selectedOptions[0].text
+          : installed ? 'Vosk · Local recognition' : 'No speech model installed';
         if (isPushToTalk) this.info.innerText = 'Wait for push-to-talk to finish.';
-        else if (Voice.live) this.info.innerText = 'Voice is on. Turn it off to change inputs or run a test.';
-        else if (!this.installed) this.info.innerText = 'You can test the input. Install the local Whisper model for speech recognition.';
+        else if (Voice.live) this.info.innerText = (Voice.lastRecognition ? 'Last recognition · ' + Voice.lastRecognition + '. ' : '')
+          + 'Turn off Voice to change inputs or test.';
+        else if (hindi && !installed) this.info.innerText = 'Install multilingual Whisper with py -3.12 -m voice.whisper_stt --install-multilingual and use auto recognition.';
+        else if (!installed) this.info.innerText = 'You can test the input. Install the local Whisper model for speech recognition.';
         else this.info.innerText = 'Check volume for 8 seconds or see how Monday hears a phrase. Neither test saves audio or runs commands.';
       },
       level(value) {
@@ -1399,7 +1478,7 @@
         this.timeout = setTimeout(() => this.stopTest('Test timed out. Check your microphone.'), 14000);
         socket.onopen = () => {
           if (this.socket === socket) socket.send(JSON.stringify({
-            command: phrase ? 'start' : 'test', device: Voice.device, pause: Voice.pause
+            command: phrase ? 'start' : 'test', device: Voice.device, pause: Voice.pause, language: Voice.language
           }));
         };
         socket.onmessage = ({data}) => {
@@ -1410,11 +1489,11 @@
               ? 'Say “Monday, Pilot mode” or another short phrase. No command will run.'
               : 'Speak normally for a few seconds. Watch for movement above.';
             if (phrase) document.getElementById('mic-engine').innerText =
-              event.engine === 'whisper' ? 'Whisper · Local English' : 'Vosk · Local recognition';
+              event.engine === 'whisper' ? 'Whisper · ' + this.language.selectedOptions[0].text : 'Vosk · Local recognition';
           }
           // Deliberately separate from Voice.onResult. A test never dispatches a command.
           if (phrase && event.type === 'final') {
-            this.stopTest('Heard “' + event.text + '”. No command was run.');
+            this.stopTest('Heard “' + event.text + '”. No command was run. ' + Voice.timing(event));
             return;
           }
           if (phrase && event.type === 'discard') {
@@ -1488,7 +1567,7 @@
         : 'http://127.0.0.1:8000';
 
       try {
-        const query = new URLSearchParams({timeout: 6});
+        const query = new URLSearchParams({timeout: 6, language: Voice.language});
         if (Voice.device) query.set('device', Voice.device);
         if (Voice.pause) query.set('pause', Voice.pause);
         const res = await fetch(baseUrl + '/agent/voice/listen?' + query, {cache:'no-store'});
@@ -1928,6 +2007,7 @@
         const input = getCommandInput();
         if (input && /^(\/stop|cancel|stop)$/i.test(input.value.trim())) {
           input.value = '';
+          Voice.followUp = null;
           await stopReply();
         }
         return;
@@ -1936,10 +2016,15 @@
       let result;
       try { result = await submitCommand(); }
       finally {
-        sending = false;
+        sending = Voice.streamingReply = false;
+        const followUp = Voice.followUp;
+        Voice.followUp = null;
         if (pilotExit) {
           pilotExit = false;
           if (Voice.pilot) togglePilot();
+        } else if (followUp && Voice.live && !approvalId) {
+          if (Date.now() < followUp.expires) Voice.run(followUp.command);
+          else Voice.caption('That answer took too long to stop. Please repeat your question.');
         } else if (Voice.queuedNote) {
           Voice.queuedNote = false;
           if (Voice.live && result?.success && result.generated && !approvalId) {
@@ -2072,10 +2157,9 @@
               setStatus(`Consulting ${body.model || 'configured model'}…`);
             } else if (name === 'token') {
               streamed += body.text || '';
-              if (body.speech && Voice.live && !preview && !Voice.queuedNote && !Voice.awake &&
+              if (body.speech && Voice.live && !Voice.queuedNote && !Voice.awake &&
                   'speechSynthesis' in window) {
-                Voice.speak(body.speech);
-                preview = {text: body.speech, utterance: Voice.utterance};
+                preview = Voice.streamReply(body.speech, preview);
               }
               if (performance.now() >= nextPaint) {
                 nextPaint = performance.now() + 50;
@@ -2101,7 +2185,7 @@
 
         if (preview && exec.generated && exec.success) {
           Voice.finishReply(spoken, preview);
-        } else if (!Voice.queuedNote) {
+        } else if (!Voice.queuedNote && !Voice.followUp && (!preview || preview.epoch === Voice.speechEpoch)) {
           setEntityMode('talking');
           speakText(spoken);
         }
@@ -2140,6 +2224,13 @@
         paintPilot(Boolean(exec.pilot_active), exec.pilot_remaining_ms, exec.pilot_session);
       }
       Voice.expectReply(exec);
+      if (Voice.pilot) {
+        const hint = document.getElementById('pilot-hint');
+        if (hint) hint.textContent = exec.awaiting_tier2_approval ? 'Say “yes” or “no”'
+          : exec.pilot_choice ? 'Say the name or position'
+          : exec.pilot_teaching ? 'Teaching ' + exec.pilot_teaching + ' · Say “finish teaching”'
+          : 'Try “read this page” or “take me to settings”';
+      }
       if (Voice.pilot && !Voice.isTalking() && Voice.recognizing) Voice.idle();
       showPresenceResult(msg);
       updatePipeline(ic, route, rl, exec, msg);
