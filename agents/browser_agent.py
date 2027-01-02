@@ -45,7 +45,9 @@ class BrowserAgent:
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(headless=True)
                 page = browser.new_page()
-                page.goto(url, wait_until="domcontentloaded", timeout=15_000)
+                response = page.goto(url, wait_until="domcontentloaded", timeout=15_000)
+                if response is None or not response.ok:
+                    return AgentResult.failed("The page failed to load.", error="BROWSER_NAVIGATION_FAILED").as_dict()
                 for action in actions:
                     kind = action.get("type")
                     selector = action.get("selector", "")
@@ -53,14 +55,14 @@ class BrowserAgent:
                         page.locator(selector).click()
                     elif kind == "fill":
                         page.locator(selector).fill(action.get("value", ""))
-                    elif kind == "read":
-                        continue
+                    elif kind != "read":
+                        return AgentResult.failed("Unknown browser action.", error="UNSUPPORTED_ACTION").as_dict()
                 title = page.title()
                 text = page.locator("body").inner_text(timeout=5_000)[:5000]
                 browser.close()
             return AgentResult.ok(
                 f"✓ Automated browser visit to '{title}'.",
-                evidence=HttpResponse(status=200, url=url),
+                evidence=HttpResponse(status=response.status, url=response.url),
                 data={"url": url, "title": title, "text": text},
             ).as_dict()
         except Exception as exc:

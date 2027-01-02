@@ -142,9 +142,41 @@ def test_web_pages_and_snippets(planner, monkeypatch):
                         ("Version 2 released.", "2026-01-05") if "release" in url else ("", ""))
     result = ask(planner, "/web example release")
     assert result["sources_consulted"] == 2 and "Version 2" in result["message"]
+    assert result["distinct_domains"] == 2 and result["independently_corroborated"] is False
     assert "search snippet" in result["message"]
     monkeypatch.setenv("MONDAY_WEB", "off")
     assert ask(planner, "/web example")["error"] == "WEB_OFF"
+
+
+def test_web_research_prefers_distinct_domains_and_marks_single_domain(monkeypatch):
+    from core.retrieval import research
+
+    class Browser:
+        def web_search(self, *_args, **_kwargs):
+            return {"results": [
+                {"title": "A1", "url": "https://www.alpha.example/a", "snippet": "alpha result"},
+                {"title": "A2", "url": "https://alpha.example/b", "snippet": "another alpha result"},
+                {"title": "B1", "url": "https://beta.example/c", "snippet": "beta result"},
+            ]}
+
+    monkeypatch.setattr("core.retrieval.read_page", lambda _url: ("", ""))
+    result = research(Browser(), "example", lambda *_args: None)
+
+    assert result["sources_consulted"] == 2
+    assert result["distinct_domains"] == 2
+    assert {item["domain"] for item in result["sources"]} == {"alpha.example", "beta.example"}
+    assert result["independently_corroborated"] is False
+
+
+def test_shared_text_is_not_independent_confirmation(monkeypatch):
+    sentence = "The research workshop is in Tokyo."
+    monkeypatch.setattr(retrieval, "read_page", lambda url: (sentence, "2999-01-01"))
+    browser = Mock()
+    browser.web_search.return_value = {"results": [{"url": f"https://{h}.example"} for h in ("a", "b")]}
+    result = retrieval.research(browser, "research workshop", lambda *_: None)
+    assert result["shared_text_sources"] == [1, 2]
+    assert not result["independently_corroborated"]
+    assert not any(item["date"] for item in result["sources"])
 
 
 def test_pdf_draft_and_duplicate_send(planner, tmp_path, monkeypatch, no_browser_tabs):

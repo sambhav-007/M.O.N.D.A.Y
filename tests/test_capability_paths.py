@@ -7,6 +7,7 @@ def test_capability_report_uses_configured_vosk_model(monkeypatch, tmp_path: Pat
     model = tmp_path / "vosk-model"
     model.mkdir()
     monkeypatch.setenv("MONDAY_VOSK_MODEL", str(model))
+    monkeypatch.setenv("MONDAY_STT", "vosk")
     assert runtime_capabilities()["audio"]["offline_stt_model"] is True
 
 

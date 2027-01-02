@@ -60,12 +60,12 @@ _OPTIONAL = re.compile(r"\[([^\[\]]*)\]")
 _WHITESPACE = re.compile(r"\s+")
 _SLOT = re.compile(r"\{[^{}]*\}")
 
-#: The browser wake phrase is the assistant's name alone. In typed commands,
-#: only strip it when followed by a comma so "monday morning meeting" keeps its
-#: day. `olly` is MASSIVE's assistant name and appears in front of ~1 in 20
-#: utterances there.
+#: Only Monday is an assistant wake name. Pilot remains a mode, not a name.
+#: Strip it only at the start with a clear greeting or comma, so "monday
+#: morning meeting" and ordinary mentions of Pilot are kept.
 _WAKE_WORD = re.compile(
-    r"^(?:(?:hey|hi|hello|ok|okay)[\s,]+(?:to[\s,]+)?(?:monday|olly)|(?:monday|olly)\s*,)[\s,]*",
+    r"^(?:(?:hey|hi|hello|ok|okay)[\s,]+(?:to[\s,]+)?monday|"
+    r"monday\s*,)[\s,]*",
     re.IGNORECASE,
 )
 
@@ -73,7 +73,7 @@ _WAKE_WORD = re.compile(
 #: than invented: `audio_volume_up` alone has "can you", "could you please" and
 #: "please" wrapped around commands MONDAY already serves.
 _CIVILITY_OPENER = re.compile(
-    r"^(?:(?:please|kindly|"
+    r"^(?:(?:please|kindly|well|"
     r"can you|could you|would you|will you|can we|"
     r"i want you to|i need you to|i would like you to|i'd like you to|"
     r"i want to|i need to|i would like to|i'd like to|"
@@ -90,7 +90,7 @@ _CIVILITY_CLOSER = re.compile(
 )
 
 
-def strip_civilities(text: str) -> str:
+def strip_civilities(text: str, *, leading_only: bool = False) -> str:
     """Removes wake words and politeness from the edges of a command.
 
     Edges only. A "please" inside the command is content — it may be sitting in
@@ -103,7 +103,9 @@ def strip_civilities(text: str) -> str:
     # Alternating, because each can reveal the other: "hey monday please mute"
     # and "please, monday, mute" both occur.
     while True:
-        shorter = _CIVILITY_CLOSER.sub("", _CIVILITY_OPENER.sub("", _WAKE_WORD.sub("", stripped))).strip()
+        shorter = _CIVILITY_OPENER.sub("", _WAKE_WORD.sub("", stripped)).strip()
+        if not leading_only:
+            shorter = _CIVILITY_CLOSER.sub("", shorter).strip()
         if shorter == stripped:
             break
         stripped = shorter

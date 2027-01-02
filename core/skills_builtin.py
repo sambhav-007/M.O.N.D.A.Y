@@ -135,6 +135,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
 
     registry.register(Skill(
         name="set_volume", required=("level",), output_type="volume", verification="keypress_sent",
+        requires_write_approval=True,
         description="Set the system volume to a level",
         patterns=[
             "[(set|change|put|turn|adjust)] [the] volume [to] {level:int}",
@@ -163,6 +164,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
 
     registry.register(Skill(
         name="mute_volume",
+        requires_write_approval=True,
         description="Silence the system volume completely — mute, quiet, no sound",
         patterns=[
             "mute",
@@ -187,6 +189,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
 
     registry.register(Skill(
         name="volume_up",
+        requires_write_approval=True,
         description="Turn the volume up",
         patterns=[
             "[(turn|put)] [the] volume up",
@@ -214,6 +217,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
 
     registry.register(Skill(
         name="volume_down",
+        requires_write_approval=True,
         description="Turn the volume down",
         patterns=[
             "[(turn|put)] [the] volume down",
@@ -279,6 +283,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
 
     registry.register(Skill(
         name="take_screenshot",
+        requires_write_approval=True,
         description="Capture the screen",
         patterns=[
             "screenshot",
@@ -362,6 +367,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
 
     registry.register(Skill(
         name="save_contact_number",
+        requires_write_approval=True,
         description="Save someone's phone number",
         patterns=[
             "remember [that] {name} number is {phone}",
@@ -471,8 +477,57 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
         offline=True,
     ))
 
+    def list_desktop_folders(**_: Any) -> Dict[str, Any]:
+        from core.desktop_paths import desktop_path
+
+        desktop = desktop_path()
+        if not desktop.is_dir():
+            return AgentResult.failed(
+                f"I can't find a Desktop folder at {desktop}.",
+                error="NO_DESKTOP",
+            ).as_dict()
+
+        try:
+            folders = sorted(
+                (entry.name for entry in desktop.iterdir() if entry.is_dir()),
+                key=str.casefold,
+            )
+        except OSError as exc:
+            return AgentResult.failed(
+                "I couldn't read the Desktop folder.",
+                error="DESKTOP_READ_FAILED",
+                data={"path": str(desktop), "detail": type(exc).__name__},
+            ).as_dict()
+
+        count = len(folders)
+        noun = "folder" if count == 1 else "folders"
+        summary = f"{count} {noun} on your Desktop."
+        message = summary
+        if folders:
+            message += "\n" + "\n".join(f"  • {name}" for name in folders)
+        speech = summary if not folders else f"{summary} {', '.join(folders)}."
+        return AgentResult.ok(
+            message,
+            evidence=SystemQuery(source=str(desktop), detail=f"{count} folders"),
+            data={"folder_count": count, "folders": folders, "speech": speech},
+        ).as_dict()
+
+    registry.register(Skill(
+        name="list_desktop_folders",
+        read_only=True,
+        description="List every folder directly on the user's Desktop without opening its contents",
+        patterns=[
+            "(list|show) [me] [all] [the] folders [(in|on)] [my] desktop",
+            "(what|which) folders [are] [there] [(in|on)] [my] desktop",
+        ],
+        handler=list_desktop_folders,
+        tier=1,
+        offline=True,
+    ))
+
     registry.register(Skill(
         name="remember_fact",
+        requires_write_approval=True,
         description="Save a fact, a note, or an item on a list, to read back later",
         patterns=[
             # Every one of these keeps a mandatory verb. Making the verb optional
@@ -712,6 +767,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
 
     registry.register(Skill(
         name="set_user_name",
+        requires_write_approval=True,
         description="Tell MONDAY your name",
         patterns=[
             "[remember [that]] my name is {name}",
@@ -976,6 +1032,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
     registry.register(Skill(
         name="web_search",
         description="Search the web and cite the sources",
+        read_only=True,
         patterns=[
             "search [the] (web|internet|net|online) for {query}",
             "search [the] (web|internet|net|online) {query}",
@@ -1004,6 +1061,7 @@ def build_builtin_registry(planner: Any) -> SkillRegistry:
     registry.register(Skill(
         name="research_topic",
         description="Multi-source research summary on a topic",
+        read_only=True,
         patterns=[
             "research {topic}",
             "research (on|about|into) {topic}",

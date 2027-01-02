@@ -34,3 +34,29 @@ jobs:
     - name: Run Academic Evidence Exporter
       run: |
         python reports/generate_all_evidence.py
+
+
+  installed-wheel:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install and verify the release outside the source import path
+        shell: bash
+        run: |
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python -m venv dist/check-env
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            py=dist/check-env/Scripts/python.exe
+          else
+            py=dist/check-env/bin/python
+          fi
+          "$py" -m pip install dist/*.whl
+          "$py" -m pip check
+          "$py" -I scripts/check_install.py

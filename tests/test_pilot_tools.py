@@ -26,15 +26,15 @@ def planner(tmp_path, monkeypatch):
 
 
 def test_reminders_are_named_and_persisted(planner):
-    result = tools.dispatch(planner, "Remind me to call Joan in 5 minutes.")
+    result = tools.dispatch(planner, "Remind me to call Joan in 5 minutes.", approved=True)
     assert result["success"] and result["label"] == "call Joan"
-    assert tools.dispatch(planner, "Remind me to read at 7 pm")["success"]
+    assert tools.dispatch(planner, "Remind me to read at 7 pm", approved=True)["success"]
     after = TimerService(store_path=planner.timer_service.store_path)
     after.load()
     assert {t.label for t in after.pending()} == {"call Joan", "read"}
-    assert not tools.dispatch(planner, "Remind me to eat at 78:00")["success"]
-    assert not tools.dispatch(planner, "Remind me to eat in 999 hours")["success"]
-    assert not tools.dispatch(planner, "Remind me to eat in 3 minutes and open Chrome")["success"]
+    assert not tools.dispatch(planner, "Remind me to eat at 78:00", approved=True)["success"]
+    assert not tools.dispatch(planner, "Remind me to eat in 999 hours", approved=True)["success"]
+    assert not tools.dispatch(planner, "Remind me to eat in 3 minutes and open Chrome", approved=True)["success"]
     assert tools.dispatch(planner, "Explain how to set brightness to 40") is None
 
 
@@ -55,10 +55,25 @@ def test_brightness_requires_readback(planner, monkeypatch):
     monkeypatch.setattr(tools, "sys", SimpleNamespace(platform="win32"))
     run = Mock(return_value=SimpleNamespace(returncode=0, stdout="30\n"))
     monkeypatch.setattr(tools, "subprocess", SimpleNamespace(run=run))
-    assert not tools.dispatch(planner, "Set brightness to 105%")["success"]
+    assert not tools.dispatch(planner, "Set brightness to 105%", approved=True)["success"]
     run.assert_not_called()
-    assert not tools.dispatch(planner, "Set brightness to 50%")["success"]
-    assert tools.dispatch(planner, "Set brightness to 30 percent")["success"]
+    assert not tools.dispatch(planner, "Set brightness to 50%", approved=True)["success"]
+    assert tools.dispatch(planner, "Set brightness to 30 percent", approved=True)["success"]
+
+
+def test_reminder_dispatch_requests_permission_before_persisting(planner):
+    request = Mock(return_value={"awaiting_write_approval": True})
+    planner._request_write_permission = request
+
+    result = tools.dispatch(planner, "Remind me to call Joan in 5 minutes.")
+
+    assert result["awaiting_write_approval"] is True
+    request.assert_called_once_with(
+        "Remind me to call Joan in 5 minutes.",
+        "set a reminder",
+        executor="workflow",
+    )
+    assert planner.timer_service.pending() == []
 
 
 def test_spoken_numbers():

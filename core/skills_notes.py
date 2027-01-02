@@ -41,7 +41,7 @@ def _stored_turns(planner: Any, since: Any = None) -> List[Dict[str, str]]:
     """Every conversation turn on record, newest last, within the window."""
     from core.providers import request_state
     state = request_state.get()
-    if state and state.private:
+    if planner.conversation.private or (state and state.private):
         return []
     if state and state.key:
         rows = planner.memory_agent.session_turns(state.key, MAX_TURNS)
@@ -169,6 +169,7 @@ def register_note_skills(registry: SkillRegistry, planner: Any) -> None:
     registry.register(Skill(
         name="note_conversation",
         read_only=False,
+        requires_write_approval=True,
         description="Save a durable note of what we have been talking about",
         patterns=[
             "(make|take|save|write) [(a|an)] note (of|about) [(this|our)] (conversation|chat|discussion) [{rest}]",

@@ -3,7 +3,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── Core ML / Data Science ───────────────────────────────────────────────────
-scikit-learn>=1.4.0
+scikit-learn==1.9.0  # Model artifacts were serialized with this version
 # Upper bound is deliberate: Windows Smart App Control blocks freshly-published
 # binaries by reputation, and pandas 3.0.5 was blocked on this machine with
 # "An Application Control policy has blocked this file" when loading
@@ -36,9 +36,9 @@ ollama>=0.5.0          # Local conversation and optional Pilot guidance
 uiautomation>=2.0.20,<3 ; sys_platform == "win32"
 pillow>=10.2.0        # Screenshots & vision element processing
 psutil>=5.9.0         # OS process & hardware health monitoring
+pyperclip>=1.8.2      # Clipboard skills
 pyautogui>=0.9.54     # Cross-platform mouse & keyboard automation
 pynput>=1.7.6         # Cross-platform global keyboard & mouse hooks
-pyttsx3>=2.90         # Native text-to-speech engine
 screen-brightness-control>=0.22.0 # Cross-platform screen brightness
 keyring>=24.0.0       # Secure credential storage
 
@@ -59,9 +59,11 @@ google-auth-oauthlib>=1.2.0
 # ── FastAPI Server & API ────────────────────────────────────────────────────
 fastapi>=0.111.0
 uvicorn[standard]>=0.29.0
+pywebview>=5.0
 pydantic>=2.7.0
 
 # ── Utilities ────────────────────────────────────────────────────────────────
+cryptography>=42.0.0  # Ed25519 signatures for ARES identity watermarks
 python-dotenv>=1.0.0
 joblib>=1.4.0         # Model persistence
 pygame-ce>=2.5.0      # Voice audio playback engine (pygame-compatible)
@@ -81,6 +83,7 @@ simplematch>=1.4
 pytest>=8.0.0         # Test runner for tests/ (pytest.ini lives at the root)
 pytest-recording>=0.13 # Replays tests/cassettes/ so the suite runs offline; also
                        # provides the --block-network that keeps it that way
+pytest-socket>=0.7    # Provides --allowed-hosts for the offline test configuration
 PyYAML>=6.0           # Reads cassettes back in tests/test_cassette_hygiene.py
 
 # ── Voice, optional (ROADMAP Phase 7) ────────────────────────────────────────

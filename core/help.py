@@ -37,8 +37,15 @@ HELP_TRIGGERS = {
 
 
 def is_help_request(command: str) -> bool:
-    """True only for a bare help request, not for a task that mentions help."""
-    raw = (command or "").lower().strip()
+    """Recognize a bare help request with an optional spoken greeting."""
+    raw = (command or "").casefold().strip()
+    if raw in HELP_TRIGGERS:
+        return True
+    raw = raw.strip(" .!?")
+    for greeting in ("hey", "hi", "hello"):
+        if raw.startswith(greeting + " ") or raw.startswith(greeting + ","):
+            raw = raw[len(greeting) :].lstrip(" ,").strip(" .!?")
+            break
     if raw in HELP_TRIGGERS:          # checked first so bare "?" and "/?" survive
         return True
     return raw.strip(".!?") in HELP_TRIGGERS
@@ -98,7 +105,8 @@ Conversation
    /ask <question>          local explanations, edits and code
    /web <topic>             check public sources online
    /new                     reset the current conversation
-   /private on or off       pause or resume automatic memory
+   /private off             enable saved chats and memory lookup
+   /private on              keep chats private (default)
    /memories                inspect saved preferences and facts
    /forget <exact key>      remove a saved fact
    /stop                    interrupt an active response
@@ -114,7 +122,7 @@ Optional / setup required
 
 🖥️  APPS & SYSTEM
    open notepad             launch an app (web fallback)
-   screenshot               capture the screen to data/staging
+   screenshot               capture the screen in private local app data
    health                   live CPU / RAM / disk
    battery                  charge level and power status
    set volume to 40         also: mute, volume
@@ -130,6 +138,7 @@ Optional / setup required
    search <anything>        live web search, with sources
    research <topic>         multi-source synthesised report
    what is the capital of France     looked up, not guessed
+   who founded Google?      Wikipedia, then sourced web search
 
 🧠  MEMORY
    remember my prof is Dr. Gupta     store a fact
@@ -173,7 +182,7 @@ Optional / setup required
 🖱️  CLIPBOARD, WINDOWS & FILES
    what is on my clipboard       copy <text> to the clipboard
    what windows are open         switch to chrome
-   find a file called notes      searches your folders, not C:
+   find a file called notes      bounded metadata search of safe locations
 🗒️  DOCUMENTS & CONVERSATION
    what does report.pdf say about X   answers from inside a file
    search my documents for X          across a folder, with sources
@@ -185,11 +194,18 @@ Optional / setup required
    /help                    this menu
 
 🔒  SAFETY — how approval works
-   Reversible actions (Tier 1) run straight away and are logged.
+   Read-only lookups only read data needed for the request.
+   Planner-dispatched writes ask before changing files, saved notes,
+   reminders, device settings, or entering text through Pilot.
+   Model-suggested writes are proposed for your approval.
    Irreversible ones (Tier 2) stop and ask first, with an ETA from
    the regression model: "Est. 12s — approve?". Nothing irreversible
    happens without your explicit yes.
-   Currently gated: {gated}.
+   File-name search is on demand and bounded to accessible user folders
+   and safe fixed-drive locations; it does not read file contents.
+   The background invoice observer lists Downloads PDF metadata only;
+   it never opens or moves files.
+   Tier-2 gated: {gated}. Planner writes also ask before changing data.
 
 🎓  THE ML INSIDE (course components)
    2.1 intent classifier    routes your command

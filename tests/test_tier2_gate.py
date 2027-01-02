@@ -18,6 +18,8 @@ import pytest
 from core.planner import MasterPlanner, parse_confirmation
 from core.security import TIER_2_ACTIONS, TIER_2_IMPLEMENTED
 
+pytestmark = pytest.mark.no_write_autoconfirm
+
 
 @pytest.fixture(scope="module")
 def planner():
@@ -29,9 +31,11 @@ def planner():
 
 @pytest.fixture(autouse=True)
 def _clear_state(planner):
-    """No test may inherit another's pending confirmation."""
+    """No test may inherit another's confirmation or active desktop mode."""
+    planner.conversation.reset()
     planner.pending_clarification = None
     yield
+    planner.conversation.reset()
     planner.pending_clarification = None
 
 
@@ -95,15 +99,98 @@ def test_tier2_prompt_carries_eta_from_component_2_2(planner):
 
 
 def test_email_send_still_gated_despite_flag(planner):
-    """Email was already correct; keep it that way."""
+    """Composing the draft and sending it each require their own approval."""
     res = _exec(
         planner.process_command(
             'send mail to test@example.com subject: "Hi" body: "Hello"',
             user_approved=True,
         )
     )
+    assert res.get("awaiting_write_approval") is True
+    res = _exec(planner.process_command("yes"))
     assert res.get("awaiting_send_confirmation") is True
     assert res.get("delivered") is not True
+
+
+def test_direct_tier1_write_waits_for_permission(planner):
+    """A reversible state change is still a write and must not run on request alone."""
+    before = len(planner.timer_service.pending())
+    res = _exec(planner.process_command("set a timer for 10 minutes"))
+
+    assert res.get("awaiting_write_approval") is True
+    assert res.get("risk_tier") == 1
+    assert len(planner.timer_service.pending()) == before
+
+    cancelled = _exec(planner.process_command("no"))
+    assert cancelled.get("cancelled") is True
+    assert len(planner.timer_service.pending()) == before
+
+
+def test_direct_tier1_write_runs_after_explicit_permission(planner):
+    before = {timer.id for timer in planner.timer_service.pending()}
+    res = _exec(planner.process_command("set a timer for 10 minutes"))
+    assert res.get("awaiting_write_approval") is True
+
+    approved = _exec(planner.process_command("yes"))
+    assert approved.get("approved_by_user") is True
+    assert approved.get("success") is True
+    created = [timer for timer in planner.timer_service.pending() if timer.id not in before]
+    assert len(created) == 1
+    planner.timer_service.cancel(created[0].id)
+
+
+def test_reminder_workflow_waits_before_scheduling(planner):
+    before = {timer.id for timer in planner.timer_service.pending()}
+    res = _exec(planner.process_command("remind me to call Sam in 5 minutes"))
+
+    assert res.get("awaiting_write_approval") is True
+    assert {timer.id for timer in planner.timer_service.pending()} == before
+
+    approved = _exec(planner.process_command("yes"))
+    assert approved.get("approved_by_user") is True
+    created = [timer for timer in planner.timer_service.pending() if timer.id not in before]
+    assert len(created) == 1
+    planner.timer_service.cancel(created[0].id)
+
+
+def test_memory_write_waits_before_persisting(planner, monkeypatch):
+    from unittest.mock import Mock
+
+    remember = Mock(return_value={"success": True})
+    monkeypatch.setattr(planner.memory_agent, "remember", remember)
+
+    waiting = _exec(planner.process_command("my name is Ada"))
+    assert waiting.get("awaiting_write_approval") is True
+    remember.assert_not_called()
+
+    approved = _exec(planner.process_command("yes"))
+    assert approved.get("success") is True
+    remember.assert_called_once()
+
+
+def test_pilot_text_entry_waits_before_typing(planner, monkeypatch):
+    import time
+    from unittest.mock import Mock
+    from core import pilot
+
+    planner.conversation.pilot.until = time.monotonic() + 60
+    monkeypatch.setattr(pilot, "accepts", lambda command, state: True)
+    handle = Mock(return_value={"execution_result": {"success": True, "message": "typed"}})
+    monkeypatch.setattr(pilot, "handle", handle)
+
+    waiting = _exec(planner.process_command("type hello into the search box"))
+    assert waiting.get("awaiting_write_approval") is True
+    handle.assert_not_called()
+
+    approved = _exec(planner.process_command("yes"))
+    assert approved.get("success") is True
+    handle.assert_called_once()
+
+
+def test_read_only_request_does_not_prompt(planner):
+    result = _exec(planner.process_command("what time is it"))
+    assert result.get("awaiting_write_approval") is not True
+    assert planner.pending_clarification is None
 
 
 # ── Enforcement: the three replies ───────────────────────────────────────────

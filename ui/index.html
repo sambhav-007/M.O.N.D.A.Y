@@ -746,20 +746,35 @@
       speechQueue: [],
       speechTimer: null,
       voices: [],
+      neuralVoice: false,
+      audio: null,
+      audioUrl: '',
+      speechAbort: null,
       preferredVoiceNames: [
-        'Microsoft Aria Online (Natural) - English (United States)',
-        'Microsoft Jenny Online (Natural) - English (United States)',
-        'Microsoft Sonia Online (Natural) - English (United Kingdom)',
-        'Microsoft Aria',
-        'Microsoft Jenny',
-        'Microsoft Sonia',
-        'Google US English',
-        'Samantha'
+        'Microsoft Guy Online (Natural) - English (United States)',
+        'Microsoft Davis Online (Natural) - English (United States)',
+        'Microsoft Ryan Online (Natural) - English (United States)',
+        'Microsoft Andrew Online (Natural) - English (United States)',
+        'Microsoft Brian Online (Natural) - English (United States)',
+        'Microsoft Christopher Online (Natural) - English (United States)',
+        'Microsoft David Online (Natural) - English (United States)',
+        'Microsoft David Desktop - English (United States)'
       ],
 
       loadVoices() {
         if (!('speechSynthesis' in window) || typeof window.speechSynthesis.getVoices !== 'function') return;
         this.voices = window.speechSynthesis.getVoices();
+      },
+
+      async loadVoiceEngine() {
+        try {
+          const response = await fetch('/agent/voice/engine', {cache: 'no-store'});
+          if (!response.ok) return;
+          const data = await response.json();
+          this.neuralVoice = data.engine === 'piper';
+        } catch {
+          this.neuralVoice = false;
+        }
       },
 
       selectVoice(sentence = '') {
@@ -768,21 +783,28 @@
           : (typeof window.speechSynthesis.getVoices === 'function'
             ? window.speechSynthesis.getVoices()
             : []);
+        const english = voices.filter(v => /^en(-|_)/i.test(v.lang || ''));
+        const male = voice => /(?:\b(?:guy|david|mark|ryan|davis|eric|andrew|brian|christopher|jason|roger|tony|oliver|thomas|brandon|james|matthew)\b|male)/i
+          .test(voice.name || '');
         const language = /[\u0900-\u097f]/.test(sentence) ? 'hi-in' : this.language === 'en' ? '' : 'en-in';
         if (language) {
-          const regional = voices.find(v => v.lang?.toLowerCase().replace('_', '-') === language && (!this.local || v.localService));
-          if (regional) return regional;
+          const regional = voices.filter(v => v.lang?.toLowerCase().replace('_', '-') === language && (!this.local || v.localService));
+          const match = regional.find(male) || regional[0];
+          if (match) return match;
         }
         if (this.local) {
-          const local = voices.find(v => v.localService && /^en(-|_)/i.test(v.lang));
-          if (local) return local;
+          const local = english.filter(v => v.localService);
+          const match = local.find(male) || local[0];
+          if (match) return match;
         }
         for (const preferred of this.preferredVoiceNames) {
           const match = voices.find(v => v.name === preferred);
           if (match) return match;
         }
-        return voices.find(v => /^en(-|_)/i.test(v.lang) && /natural|online|aria|jenny|sonia|zira|samantha/i.test(v.name))
-          || voices.find(v => /^en(-|_)/i.test(v.lang))
+        return english.find(v => male(v) && /natural|online/i.test(v.name))
+          || english.find(male)
+          || english.find(v => /natural|online/i.test(v.name))
+          || english[0]
           || voices[0]
           || null;
       },
@@ -1247,7 +1269,7 @@
       },
 
       speak(text, append = false) {
-        if (!('speechSynthesis' in window)) return;
+        if (!('speechSynthesis' in window) && !this.neuralVoice) return;
         if (!append) this.stopSpeaking();
         // Browser speech is the primary desktop voice path. Normalize result
         // formatting into pauses so lists and status labels sound conversational.
@@ -1301,12 +1323,77 @@
           return;
         }
         const sentence = this.speechQueue.shift();
+        if (this.neuralVoice) {
+          this.speakNeural(sentence);
+          return;
+        }
+        this.speakBrowser(sentence);
+      },
+
+      async speakNeural(sentence) {
+        const epoch = this.speechEpoch;
+        const controller = new AbortController();
+        this.speechAbort = controller;
+        try {
+          const response = await fetch('/agent/voice/audio', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({text: sentence}),
+            signal: controller.signal
+          });
+          if (!response.ok) throw new Error('Local neural speech failed.');
+          const url = URL.createObjectURL(await response.blob());
+          if (epoch !== this.speechEpoch || !this.speaking) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+          const audio = new Audio(url);
+          this.audio = audio;
+          this.audioUrl = url;
+          this.utterance = audio;
+          this.speechAbort = null;
+          audio.onplay = () => { if (this.utterance === audio) setEntityMode('talking'); };
+          audio.onended = () => {
+            if (!this.speaking || this.utterance !== audio || epoch !== this.speechEpoch) return;
+            this.releaseAudio(audio);
+            this.speechTimer = setTimeout(() => this.speakNextSentence(),
+              sentence.endsWith('?') ? 180 : 110);
+          };
+          audio.onerror = () => {
+            if (this.utterance !== audio || epoch !== this.speechEpoch) return;
+            this.releaseAudio(audio);
+            this.neuralVoice = false;
+            this.speakBrowser(sentence);
+          };
+          await audio.play();
+        } catch (error) {
+          if (epoch !== this.speechEpoch || error.name === 'AbortError') return;
+          this.speechAbort = null;
+          this.releaseAudio();
+          this.neuralVoice = false;
+          this.speakBrowser(sentence);
+        }
+      },
+
+      releaseAudio(audio = this.audio) {
+        if (audio && this.audio !== audio) return;
+        if (audio) {
+          audio.onplay = audio.onended = audio.onerror = null;
+          audio.pause();
+          audio.removeAttribute('src');
+        }
+        if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
+        this.audio = null;
+        this.audioUrl = '';
+        if (this.utterance === audio) this.utterance = null;
+      },
+
+      speakBrowser(sentence) {
         const u = new SpeechSynthesisUtterance(sentence);
         u.voice = this.selectVoice(sentence);
-        const variation = Math.min(0.025, sentence.length / 4000);
-        u.rate = 0.93 + variation;
-        u.pitch = 1.03 + (sentence.length % 7) * 0.006;
-        u.volume = 0.94;
+        u.rate = 0.9;
+        u.pitch = 0.92;
+        u.volume = 0.96;
         u.onstart = () => { if (this.utterance !== u) return; this.speaking = true; setEntityMode('talking'); };
         u.onend = () => {
           if (!this.speaking || this.utterance !== u) return;
@@ -1320,6 +1407,9 @@
       stopSpeaking() {
         this.speechEpoch++;
         this.rememberEcho();
+        if (this.speechAbort) this.speechAbort.abort();
+        this.speechAbort = null;
+        this.releaseAudio();
         this.utterance = null;
         if ('speechSynthesis' in window) window.speechSynthesis.cancel();
         if (this.speechTimer) clearTimeout(this.speechTimer);
@@ -1348,11 +1438,12 @@
       },
 
       expectReply(result) {
-        this.waitingApproval = !!result?.awaiting_tier2_approval;
+        this.waitingApproval = !!(result?.awaiting_tier2_approval || result?.awaiting_write_approval);
         this.choosingControl = !!result?.pilot_choice;
         this.awaitingReply = Boolean(result && (
           result.pending_clarification === true
           || result.awaiting_tier2_approval === true
+          || result.awaiting_write_approval === true
           || result.awaiting_send_confirmation === true
           || result.awaiting_llm_confirmation === true
           || result.awaiting_contact_number === true
@@ -1791,11 +1882,14 @@
         holdPanel.innerText = execution.hold;
         holdPanel.classList.toggle('hidden', !execution.hold);
       }
-      const approval = execution.resultData && execution.resultData.awaiting_tier2_approval === true
+      const approval = execution.resultData
+        && (execution.resultData.awaiting_tier2_approval === true
+          || execution.resultData.awaiting_write_approval === true)
         && execution === executions[executions.length - 1];
       if (approvalCard) approvalCard.classList.toggle('hidden', !approval);
       document.getElementById('presence-approval').classList.toggle('hidden',
-        !executions[executions.length - 1]?.resultData?.awaiting_tier2_approval);
+        !(executions[executions.length - 1]?.resultData?.awaiting_tier2_approval
+          || executions[executions.length - 1]?.resultData?.awaiting_write_approval));
       if (approval) {
         const detail = document.getElementById('approval-detail');
         if (detail) {
@@ -1844,7 +1938,7 @@
       activeExecution.hold = isPreparedMessage
         ? 'WhatsApp opened\nMessage typed\nUSER CONFIRMATION REQUIRED\nPress Enter to send'
         : '';
-      activeExecution.status = exec.awaiting_tier2_approval === true
+      activeExecution.status = exec.awaiting_tier2_approval === true || exec.awaiting_write_approval === true
         ? 'Waiting for approval'
         : isPreparedMessage
           ? 'Waiting for user'
@@ -1858,7 +1952,8 @@
 
     function sendConfirmation(answer) {
       const latest = executions[executions.length - 1]?.resultData;
-      if (sending || !latest?.awaiting_tier2_approval || !approvalId || approvalId !== latest.approval_id) return;
+      if (sending || !(latest?.awaiting_tier2_approval || latest?.awaiting_write_approval)
+          || !approvalId || approvalId !== latest.approval_id) return;
       const input = getCommandInput();
       if (!input) return;
       const draft = input.value;
@@ -2106,7 +2201,7 @@
         const res = await fetch(`${baseUrl}/agent/stream`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          // No user_approved flag. A Tier-2 action (PRD §9) is approved by the
+          // No user_approved flag. A write or Tier-2 action is approved by the
           // user replying to the confirmation prompt in its own turn — never by
           // a flag the client sets on every request. This used to send
           // user_approved:true unconditionally, which answered a question the
@@ -2226,7 +2321,7 @@
       Voice.expectReply(exec);
       if (Voice.pilot) {
         const hint = document.getElementById('pilot-hint');
-        if (hint) hint.textContent = exec.awaiting_tier2_approval ? 'Say “yes” or “no”'
+        if (hint) hint.textContent = (exec.awaiting_tier2_approval || exec.awaiting_write_approval) ? 'Say “yes” or “no”'
           : exec.pilot_choice ? 'Say the name or position'
           : exec.pilot_teaching ? 'Teaching ' + exec.pilot_teaching + ' · Say “finish teaching”'
           : 'Try “read this page” or “take me to settings”';
@@ -2268,6 +2363,7 @@
       Microphone.load();
       Voice.init();
       Voice.loadVoices();
+      Voice.loadVoiceEngine();
       if ('speechSynthesis' in window) {
         window.speechSynthesis.onvoiceschanged = () => Voice.loadVoices();
       }

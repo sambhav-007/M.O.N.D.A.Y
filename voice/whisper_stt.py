@@ -19,9 +19,16 @@ import numpy as np
 
 from voice.commands import hindi_pilot, normalize
 
-DEFAULT = Path(__file__).resolve().parents[1] / "models" / "faster-whisper-base.en"
-REVISION = "3d3d5dee26484f91867d81cb899cfcf72b96be6c"
+DEFAULT = Path(__file__).resolve().parents[1] / "models" / "faster-whisper-small.en"
+BASE = Path(__file__).resolve().parents[1] / "models" / "faster-whisper-base.en"
+REVISION = "d1d751a5f8271d482d14ca55d9e2deeebbae577f"
 CHECKSUMS = {
+    "config.json": "666a9605530ac1f61fa8177f3702b4dacec9966749e42610839fcc32661d5fae",
+    "tokenizer.json": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df",
+    "vocabulary.txt": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf",
+    "model.bin": "62b2a45b05ee59acb4a5341b33ee35e041395d378d418a18acfe4c9e768ee37a",
+}
+BASE_CHECKSUMS = {
     "config.json": "f3bc3821e9fc76a27bae538e11ae5b677dcdd352b4600429ce7951d398569aeb",
     "tokenizer.json": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df",
     "vocabulary.txt": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf",
@@ -77,15 +84,25 @@ def install(multilingual=False):
 def model_path(language="en"):
     if language == "hi-IN":
         return Path(os.getenv("MONDAY_WHISPER_MULTILINGUAL") or MULTILINGUAL).expanduser().resolve()
-    return Path(os.getenv("MONDAY_WHISPER_MODEL") or DEFAULT).expanduser().resolve()
+    configured = os.getenv("MONDAY_WHISPER_MODEL")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    if _complete(DEFAULT):
+        return DEFAULT
+    if _complete(BASE):
+        return BASE
+    return DEFAULT
+
+
+def _complete(path):
+    return all((path / name).is_file() for name in CHECKSUMS)
 
 
 def available(language="en"):
     if os.getenv("MONDAY_STT", "auto").lower() == "vosk":
         return False
     path = model_path(language)
-    return (all((path / name).is_file() for name in CHECKSUMS)
-            and importlib.util.find_spec("faster_whisper") is not None)
+    return _complete(path) and importlib.util.find_spec("faster_whisper") is not None
 
 
 def load(language="en"):

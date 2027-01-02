@@ -52,6 +52,7 @@ def register_comms_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="send_email",
+        requires_write_approval=True,
         description="Compose an email and ask before sending it",
         patterns=[
             # "gmail" is in the alternation and bare `gmail` is not a pattern of
@@ -66,13 +67,8 @@ def register_comms_skills(registry: SkillRegistry, planner: Any) -> None:
         ],
         handler=send_email,
         tier=1,
-        # Offline, and the distinction is exact: this skill *drafts* and asks.
-        # The draft is written to `data/staging/` and the confirmation is a
-        # local prompt — no socket is opened. The SMTP connection happens in
-        # `_send_confirmed_email`, on the following turn, only after an explicit
-        # yes. So composing an email is demonstrable with the Wi-Fi off, and
-        # `tests/test_demo_script.py` proves it every run rather than taking the
-        # flag's word for it. (It was `False`, and that test is what caught it.)
+        # Sending remains a separate confirmed action. Email composition uses
+        # the user's browser session; direct Gmail API drafts remain opt-in.
         offline=True,
     ))
 
@@ -82,10 +78,13 @@ def register_comms_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="compose_email",
+        requires_write_approval=True,
         description="Start an email step by step",
         patterns=[
             "(draft|write|compose|create|start) [(a|an)] (mail|email|e-mail|gmail) to {rest}",
             "(draft|write|compose|create|start) [(a|an)] (mail|email|e-mail|gmail)",
+            "(open|launch) (gmail|chrome|browser) and (draft|write|compose|create) "
+            "[(a|an)] (mail|email|e-mail) [draft] to {rest}",
             # No bare `draft {rest}` / `write {rest}`. The legacy branch fired on
             # `"draft" in cmd_lower`, so "draft a report on Q3" was answered
             # "🔒 Contact Unresolved: no email address found for 'a report'".
@@ -93,28 +92,38 @@ def register_comms_skills(registry: SkillRegistry, planner: Any) -> None:
         ],
         handler=compose_email,
         tier=1,
-        # Same reasoning: the wizard collects a recipient, a subject and a body,
-        # all locally, and ends at the same confirmation.
+        # The wizard opens a pre-filled Gmail composer in the user's browser
+        # after collecting the recipient, subject and body. It does not send.
         offline=True,
     ))
 
     # ── WhatsApp ─────────────────────────────────────────────────────────────
-    # Every message is *prepared*, never sent. The deep link
-    # (`whatsapp://send?phone=…&text=…`) opens the chat with the text typed in
-    # the box and deliberately declines to send it — anti-spam design, not an
-    # obstacle to route around. The previous version simulated an Enter keypress
-    # after a fixed 8-second sleep; reported from live use on 2026-08-13, the
-    # gate was approved, the reply read "Opened the chat … and pressed Enter",
-    # and no message was sent. `pyautogui.press("enter")` goes to whatever
-    # window has focus, and nothing here can read WhatsApp back to notice.
-    #
-    # A gate in front of an action that does not happen is worse than no gate,
-    # so both went. This handler reports that the message was *typed*.
+    # Normal WhatsApp phrasing prepares a draft for the user. Sending requires
+    # the explicit "now" form above, the Tier-2 confirmation, and a verified
+    # matching draft in the signed-in desktop app.
     def whatsapp(_command: str = "", **_: Any) -> Dict[str, Any]:
         return planner._handle_whatsapp(_command, _command.lower())
 
+    def send_whatsapp(_command: str = "", **_: Any) -> Dict[str, Any]:
+        return planner._handle_send_whatsapp(_command)
+
+    registry.register(Skill(
+        name="send_whatsapp_message",
+        description="Prepare a WhatsApp message and ask for confirmation before sending it in the signed-in desktop app",
+        patterns=[
+            "send [(a|an)] whatsapp [message] now to {rest}",
+            "send [(a|an)] whatsapp now {rest}",
+            "send [the] prepared whatsapp message now to {rest}",
+        ],
+        handler=send_whatsapp,
+        tier=2,
+        offline=True,
+        llm_reachable=False,
+    ))
+
     registry.register(Skill(
         name="whatsapp_message",
+        requires_write_approval=True,
         description="Open a WhatsApp chat with a message typed in",
         patterns=[
             # Explicitly named. `{rest}` carries the whole remainder to
@@ -166,6 +175,7 @@ def register_comms_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="message_contact",
+        requires_write_approval=True,
         description="Message someone — WhatsApp if their number is saved, else email",
         patterns=[
             "(message|msg|text) {rest}",

@@ -41,7 +41,7 @@ Chapter: **`reports/CLO01_ethics_and_safety.md`**
 | Approval cannot arrive as a client-set flag | `require_tier2_approval` takes no `user_approved` parameter | `py -3.12 -m pytest tests/test_tier2_gate.py -q` |
 | An unclear answer re-asks and never approves | `parse_confirmation` in `core/tier2.py` | `py -3.12 -m pytest tests/test_tier2_gate.py -q` |
 | What is gated is separate from what the policy covers | `TIER_2_ACTIONS` vs `TIER_2_IMPLEMENTED` in `core/security.py` | Read both sets; `/help` prints the implemented one |
-| Every action is recorded, at O(1) cost | `data/action_history.jsonl` | `py -3.12 -m pytest tests/test_audit_log.py -q` (11 tests) |
+| Every action is recorded, at O(1) cost | Local application data `action_history.jsonl` | `py -3.12 -m pytest tests/test_audit_log.py -q` |
 | A success cannot be claimed without evidence | `core/contracts.py` | `py -3.12 -m pytest tests/test_result_contract.py -q` (23 tests) |
 | A low-confidence classification cannot execute code | `core/router.py` (`MIN_INTENT_CONFIDENCE`), `core/skills_system.py` | `py -3.12 -m pytest tests/test_router.py -q` (137 tests) |
 | Nothing identifying the machine is in committed test data | `tests/conftest.py` scrubbers | `py -3.12 -m pytest tests/test_cassette_hygiene.py -q` (21 tests) |
@@ -116,6 +116,14 @@ Chapter: **`reports/CLO01_ethics_and_safety.md`**
 
 | Claim | Artefact | Regenerate / verify |
 |---|---|---|
+| Runtime status separates installed packages, configuration and optional connectivity checks | `core/capabilities.py`, `GET /agent/capabilities`, `docs/CAPABILITIES.md` | `py -3.12 -m pytest tests/test_capabilities.py -q` |
+| Every HTTP route checks the loopback peer, Host and browser origin | `api/main.py` (`loopback_only_api`) | `py -3.12 -m pytest tests/test_direct_api.py -q` |
+| Six direct operations require a one-time confirmation tied to session, route and body | [API approvals](../docs/API_APPROVALS.md) | `py -3.12 -m pytest tests/test_direct_api.py -q` |
+| The Windows checks cover UI Automation, OCR, synthetic speech and headless Chromium | [Windows compatibility log](windows_compatibility.md) | `py -3.12 -m reports.windows_check` |
+| Web review distinguishes answer coverage, citation support and source age | [Development set](web_quality.md) | `py -3.12 -m reports.web_quality --help` |
+
+| Claim | Artefact | Regenerate / verify |
+|---|---|---|
 | Live REST API, all endpoints | `api/main.py`, `api/ml_router.py` | `py -3.12 -c "from api.main import app; print(sorted(app.openapi()['paths']))"` |
 | API contract tests | — | `py -3.12 -m pytest tests/test_api.py -q` |
 | Desktop app | `app.py`, `ui/index.html` | `py -3.12 app.py` |
@@ -155,9 +163,9 @@ Chapter: **`reports/CLO01_ethics_and_safety.md`**
 
 | Claim | Artefact | Verify |
 |---|---|---|
-| A rehearsed run that needs no network | `DEMO.md` | `py -3.12 -m pytest tests/test_demo_script.py -q` (31 tests) |
-| The offline commands really are offline | Parsed from `DEMO.md` and executed with sockets blocked | same |
-| The closing act's refusals really refuse | `demo-honest` block in `DEMO.md` | same |
+| A rehearsed run that needs no network | `docs/DEMO.md` | `py -3.12 -m pytest tests/test_demo_script.py -q` (31 tests) |
+| The offline commands really are offline | Parsed from `docs/DEMO.md` and executed with sockets blocked | same |
+| The closing act's refusals really refuse | `demo-honest` block in `docs/DEMO.md` | same |
 
 ---
 
@@ -167,8 +175,8 @@ Chapter: **`reports/CLO01_ethics_and_safety.md`**
 |---|---|---|
 | `tests/cassettes/**` | A cassette recorded during an outage pins the outage. Re-recording is a deliberate act and the diff must be read before committing | `py -3.12 -m pytest <test> --record-mode=once --disable-blockage` |
 | `ui/vendor/**` | Pinned versions; the three.js add-ons attach to the `THREE` global and only work against a matching core | `py -3.12 -m ui.vendor.fetch_vendor --write` |
-| `models/monday_voice_profile.joblib` | Machine-generated and embeds an absolute path; gitignored | Regenerated on first run |
-| `data/action_history.jsonl` | The user's real audit trail. Not test output and not to be reset | — |
+| Local `models/monday_voice_profile.joblib` | Machine-generated and embeds an absolute path; stored outside the checkout | Regenerated on first run |
+| Local `action_history.jsonl` | The user's real audit trail. Stored outside the checkout | — |
 
 ---
 
@@ -178,6 +186,5 @@ Kept honest rather than deleted, because a reader may have cited them.
 
 | Artefact | Status |
 |---|---|
-| `data/action_history.corrupt-*.json` | Salvage files from the old read-modify-write log, before the JSON Lines format. The failure they were rescued from can no longer occur; they are inert |
-| `data/action_history.json` | The legacy array. Still **read** so no history is lost, never written to again |
+| Old `data/action_history*.json*` files | Migrated to local application data; excluded from Git history |
 | Absolute `file:///c:/Users/Siddhant/...` links in `reports/ACADEMIC_CLO_SYNTHESIS.md` | Point at a different machine belonging to a different person and resolve for nobody. Repository-relative paths are used throughout this index for that reason |

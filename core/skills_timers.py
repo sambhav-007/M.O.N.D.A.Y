@@ -121,6 +121,7 @@ def register_timer_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="set_timer",
+        requires_write_approval=True,
         read_only=False,
         description="Set a countdown timer for a duration, which rings while MONDAY runs",
         patterns=[
@@ -151,6 +152,7 @@ def register_timer_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="set_alarm",
+        requires_write_approval=True,
         read_only=False,
         description="Set an alarm for a clock time, which rings while MONDAY runs",
         patterns=[
@@ -238,6 +240,7 @@ def register_timer_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="cancel_timer",
+        requires_write_approval=True,
         read_only=False,
         description="Cancel a pending timer or alarm, by name or all of them",
         patterns=[

@@ -120,9 +120,29 @@ class VisionAgent:
         return metadata
 
     def extract_local_ocr(self, image_path: str) -> Dict[str, Any]:
-        """Read visible text locally when an OCR engine is installed."""
+        """Read visible text locally with Windows OCR or optional Tesseract."""
         if not PIL_AVAILABLE:
             return AgentResult.not_configured("Offline OCR", needs="the Pillow package").as_dict()
+        try:
+            from core.pilot import screen_text
+
+            with Image.open(image_path) as image:
+                lines = screen_text.ocr(image)
+            if lines:
+                if screen_text.asks_for_secret(lines):
+                    return AgentResult.failed(
+                        "A credential prompt is visible. I won't read that screen aloud.",
+                        error="SCREEN_CONTAINS_SECRET",
+                    ).as_dict()
+                text = "\n".join(" ".join(str(word[0]) for word in line) for line in lines).strip()
+                if text:
+                    return AgentResult.ok(
+                        "Windows OCR completed locally.",
+                        evidence=FileRead(path=image_path, bytes_read=Path(image_path).stat().st_size),
+                        data={"text": text, "characters": len(text), "engine": "windows-ocr"},
+                    ).as_dict()
+        except (OSError, ValueError):
+            pass
         try:
             import pytesseract  # type: ignore
             text = pytesseract.image_to_string(Image.open(image_path)).strip()
@@ -157,7 +177,8 @@ class VisionAgent:
                     error="SCREEN_CAPTURE_FAILED",
                 ).as_dict()
 
-            out_dir = Path("data") / "scratch"
+            from core.config import SCRATCH_DIR
+            out_dir = SCRATCH_DIR
             out_dir.mkdir(parents=True, exist_ok=True)
             out_path = out_dir / "active_screen.png"
             screenshot.save(out_path, format="PNG")
@@ -232,8 +253,7 @@ class VisionAgent:
 
     def analyze_screen_context(self, user_query: str) -> Dict[str, Any]:
         """
-        Captures active screen, encodes Base64 payload, inspects active window,
-        and returns live Multimodal Gemini Vision API analysis.
+        Captures the active screen and uses local vision, opted-in Gemini, or local OCR.
         """
         capture_res = self.capture_active_screen()
         if not capture_res.get("success"):
@@ -277,13 +297,18 @@ class VisionAgent:
 
         # Step 2: use local OCR when available before reporting limited context.
         ocr = self.extract_local_ocr(str(screen_path))
-        if ocr.get("success") and ocr.get("data", {}).get("text"):
-            text = ocr["data"]["text"]
+        if ocr.get("error") == "SCREEN_CONTAINS_SECRET":
+            return ocr
+        ocr_data = ocr.get("data")
+        if not isinstance(ocr_data, dict):
+            ocr_data = {key: ocr[key] for key in ("text", "characters", "engine") if key in ocr}
+        if ocr.get("success") and ocr_data.get("text"):
+            text = ocr_data["text"]
             return AgentResult.ok(
                 f"✓ Local OCR read the active screen for '{user_query}'.\n  • Active window: \"{win_title}\"\n  • Text:\n{text}",
                 evidence=ocr.get("evidence"),
                 data={"query": user_query, "image_path": screen_path,
-                      "active_window": window_metadata, "ocr": ocr["data"]},
+                      "active_window": window_metadata, "ocr": ocr_data},
             ).as_dict()
 
         # Step 3: no vision model or local OCR — report what can actually be observed.

@@ -134,6 +134,7 @@ class TestFullSystemArchitecture:
 
     def test_auto_memory_retention_and_fact_extraction(self):
         """Verifies automatic memory retention extracts facts and recalls them across commands."""
+        self.planner.conversation.private = False
         # 1. Execute command containing preference
         self.planner.process_command("my favorite editor is VSCode")
         
@@ -146,6 +147,7 @@ class TestFullSystemArchitecture:
 
     def test_auto_conversation_history_persistence(self):
         """Verifies conversation turns are auto-logged to SQLite memory database."""
+        self.planner.conversation.private = False
         res = self.planner.process_command("hello monday")
         assert res.get("execution_result", {}).get("success") is True
         
@@ -285,10 +287,10 @@ class TestFullSystemArchitecture:
         assert "key_influencing_features" in res
         assert "xai_model" in res
 
-    def test_monday_voice_model_training(self):
+    def test_monday_voice_model_training(self, tmp_path):
         """Verifies voice model training from mondayvoice.mp3 reference audio sample."""
         from ml.voice_cloner import MondayVoiceModel
-        cloner = MondayVoiceModel()
+        cloner = MondayVoiceModel(model_dir=str(tmp_path))
         ref_path = Path("ui/mondayvoice.mp3")
         res = cloner.train_from_reference(ref_path)
         assert res.get("success") is True

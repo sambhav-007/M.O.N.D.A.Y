@@ -99,9 +99,14 @@ def test_plan_state(planner, tmp_path, monkeypatch, scope, goal):
         if goal == "note":
             assert result["evidence"]["kind"] == "record_stored"
     else:
+        draft = Mock(return_value={
+            "success": True, "draft_id": "draft-test", "draft_location": "local"
+        })
+        monkeypatch.setattr(planner.comms_agent, "draft_email", draft)
         prompt = f"find my newest report in {scope} and draft an email to test@example.org"
         result = planner.process_command(prompt)["execution_result"]
         assert result["state"] == "drafted"
+        assert draft.call_args.kwargs.get("local_only", False) is False
         assert "release 1" in result["body"] and "release 0" not in result["body"]
         if goal == "cancel":
             assert planner.process_command("send it")["execution_result"]["awaiting_send_confirmation"]

@@ -79,8 +79,9 @@ def test_no_key_means_no_hosted_model(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     stage = RemoteAnswerStage()
 
-    if remote_key_configured():
-        pytest.skip("a hosted key is configured on this machine")
+    monkeypatch.setenv("MONDAY_REMOTE_PROVIDER", "gemini")
+    monkeypatch.setattr("agents.vision_agent.load_gemini_api_key", lambda: "")
+    assert not remote_key_configured()
     assert stage.available() is False
     assert "GEMINI_API_KEY" in stage.unavailable_reason
 

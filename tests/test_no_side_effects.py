@@ -67,18 +67,46 @@ def test_drafting_an_email_opens_no_tab(planner, no_browser_tabs, monkeypatch):
     recorded rather than opened.
     """
     monkeypatch.setenv("MONDAY_GMAIL_DRAFTS", "on")
-    monkeypatch.setattr("agents.comms_agent.create_google_gmail_draft", lambda *a: {})
-    planner.process_command('send mail to a@b.com subject "Demo" body "Hello"')
+    created = []
+    monkeypatch.setattr(
+        "agents.comms_agent.create_google_gmail_draft",
+        lambda to, subject, body: created.append((to, subject, body))
+        or {"success": True, "draft_id": "gmail-draft-test"},
+    )
+    planner.process_command("/private off")
+    result = planner.process_command(
+        'send mail to a@b.com subject "Demo" body "Hello"'
+    )["execution_result"]
     planner.pending_clarification = None
 
+    assert created == [("a@b.com", "Demo", "Hello")]
+    assert result["draft_location"] == "gmail"
+    assert "Gmail" in result["message"]
     assert no_browser_tabs, "draft_email no longer opens a URL — has the behaviour changed?"
     assert any("mail.google.com" in url for url in no_browser_tabs)
     # Recorded, not launched: nothing reached a real browser.
     assert webbrowser.open.__name__ == "_record"
 
 
+def test_failed_gmail_draft_is_not_reported_as_ready(planner, monkeypatch):
+    monkeypatch.setenv("MONDAY_GMAIL_DRAFTS", "on")
+    monkeypatch.setattr(
+        "agents.comms_agent.create_google_gmail_draft",
+        lambda *args: {"success": False, "message": "Gmail API unavailable"},
+    )
+    planner.process_command("/private off")
+    result = planner.process_command(
+        'send mail to a@b.com subject "Demo" body "Hello"'
+    )["execution_result"]
+
+    assert not result["success"]
+    assert not result.get("awaiting_send_confirmation")
+    assert result["local_draft_saved"]
+    assert "Gmail API unavailable" in result["message"]
+
+
 def test_the_whole_demo_script_opens_no_tabs(planner, no_browser_tabs, fake_powershell):
-    """`DEMO.md` Act 5 drafts an email; Act 1–4 must not open anything at all."""
+    """`docs/DEMO.md` Act 5 drafts an email; Act 1–4 must not open anything at all."""
     for command in ["what time is it", "health", "battery", "my ip",
                     "kill notepad", "no"]:
         planner.process_command(command)

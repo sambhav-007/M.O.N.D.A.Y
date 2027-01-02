@@ -75,12 +75,8 @@ class Skill:
     #: (UPGRADE_PLAN §1.2) is not a claim about tiers.
     llm_reachable: bool = True
 
-    #: Whether this skill only *reads* — no launching, no writing, no sending,
-    #: nothing a user would want undone.
-    #:
-    #: It governs one thing: whether a **stage-3 selection runs immediately or
-    #: is proposed first**. Defaults to False, so a skill that declares nothing
-    #: gets confirmed rather than fired.
+    #: Whether this skill only reads and has no user-visible side effect.
+    #: Stage-3 selections of other skills are proposed before execution.
     #:
     #: The measurement that put it here: asked to "shut down chrome for me right
     #: now", a 3B model selected `open_app_or_website` and MONDAY **launched
@@ -96,11 +92,14 @@ class Skill:
     required: tuple[str, ...] = ()
     output_type: str = "result"
     verification: str = "evidence"
+    #: Whether this skill persists or enters user data and therefore needs a
+    #: separate yes/no before direct execution.
+    requires_write_approval: bool = False
 
     @property
     def permissions(self):
         return {"changes_state": not self.read_only, "requires_network": not self.offline,
-                "approval": self.tier == 2 or self.name == "send_email"}
+                "approval": self.tier == 2 or self.requires_write_approval}
 
     def input_error(self, arguments, command):
         for field_name in self.required:

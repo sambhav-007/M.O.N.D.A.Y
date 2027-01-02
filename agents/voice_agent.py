@@ -114,7 +114,8 @@ class VoiceAgent:
         # are usually absent. Playback is what runs in the background.
         from voice import tts
 
-        output_path = self.root_dir / "data" / "staging" / "temp_speech.wav"
+        from core.config import STAGING_DIR
+        output_path = STAGING_DIR / "temp_speech.wav"
         spoken = tts.synthesize(tts.humanize_text(text), output_path)
 
         if not spoken.ok:

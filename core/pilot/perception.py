@@ -9,6 +9,7 @@ from . import pilot_mode, targets
 
 _READ = re.compile(r"(?:read(?: out)?|summari[sz]e|describe|explain) (?:(?:the|this|my|current|active) )?"
                    r"(?:screen|page|window|visible text|page content)(?: aloud)?|"
+                   r"(?:on|in) (?:the|my|this) screen|"
                    r"what(?:'s| is) (?:on (?:my|the|this) (?:screen|page)|visible here)|"
                    r"what (?:can you see|can i do here|does this page say)", re.I)
 _SECRET = re.compile(r"\b(?:password|passcode|otp|pin code|security code|cvv|api key|access token|"

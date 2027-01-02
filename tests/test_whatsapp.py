@@ -1,17 +1,8 @@
-"""
-WhatsApp messaging — parsing, number resolution, and the Tier-2 boundary.
-
-WhatsApp has no API a desktop script may send through. The official deep link
-opens a chat with the message pre-typed but deliberately will not send it. So
-there are two behaviours and the split between them is the thing worth testing:
-
-  prepare (Tier 1)  opens the chat with the text typed; nothing leaves the machine
-  send    (Tier 2)  additionally simulates Enter, which really does send
-
-Nothing here may actually launch WhatsApp, so both agent calls are stubbed.
-"""
+"""WhatsApp parsing and safe app/browser message preparation."""
 
 from __future__ import annotations
+
+import sys
 
 import pytest
 
@@ -37,14 +28,11 @@ def stub_whatsapp(planner, monkeypatch):
         planner.comms_agent, "open_whatsapp_chat",
         lambda phone, text="": calls["opened"].append((phone, text)) or {
             "success": True, "phone": phone, "text": text,
-            "message_sent": False, "message": f"opened +{phone}",
+            "message_sent": False, "message": f"opened +{phone}", "opened_in": "WhatsApp desktop",
         },
     )
-    # `send_whatsapp_now` used to be stubbed here too. It is gone — see the
-    # header of the WhatsApp section in agents/comms_agent.py. `calls["sent"]`
-    # stays and must remain empty in every test: nothing in this app sends a
-    # WhatsApp message, and a test that could record one would be testing a
-    # capability that does not exist.
+    monkeypatch.setitem(planner._tier2_executors, "send_whatsapp",
+                        lambda **kw: calls["sent"].append(kw) or {"success": True, "message": "submitted"})
     yield calls
     planner.pending_clarification = None
 
@@ -393,18 +381,8 @@ def test_remembered_number_is_found(planner, monkeypatch):
 
 
 # ── Preparing, never sending ─────────────────────────────────────────────────
-# This section used to assert a Tier-2 gate followed by a real send. Both are
-# gone. Reported from live use on 2026-08-13: the gate was approved, the reply
-# read "Opened the chat for +91… and pressed Enter", and no message was sent.
-#
-# It was not fixable. `pyautogui.press("enter")` fired after a fixed 8-second
-# sleep into whatever window held focus, so a slow WhatsApp launch, a
-# notification, or one stray click sent the keystroke somewhere else — and
-# nothing here can read WhatsApp back to notice. Asking the user to authorise
-# something and then reporting it done is the exact failure mode this repo has
-# spent its history removing, so the whole path went rather than the wording.
 def test_a_message_is_typed_and_not_sent(planner, stub_whatsapp):
-    """The chat opens with the text in the box. The user presses Enter."""
+    """The chat opens with the text prepared; MONDAY does not send."""
     res = _exec(planner.process_command("message +919876543210 saying hello"))
     assert res.get("success") is True
     assert res.get("awaiting_tier2_approval") is not True, "nothing to approve"
@@ -420,11 +398,11 @@ def test_opening_with_no_message_opens_an_empty_chat(planner, stub_whatsapp):
     assert stub_whatsapp["sent"] == []
 
 
-def test_no_confirmation_is_requested_for_a_message(planner, stub_whatsapp):
+def test_send_command_opens_prepared_chat_without_sending(planner, stub_whatsapp):
     res = _exec(planner.process_command("send whatsapp to +919876543210 saying hello"))
-    assert res.get("awaiting_tier2_approval") is not True
-    assert res.get("risk_tier") != 2
-    assert planner.pending_clarification is None
+    assert res["success"] is True
+    assert res["message_sent"] is False
+    assert stub_whatsapp["opened"] == [("919876543210", "hello")]
     assert stub_whatsapp["sent"] == []
 
 
@@ -436,31 +414,84 @@ def test_unknown_number_still_asks_whose_it_is(planner, stub_whatsapp):
 
 
 # ── Honesty of the reported outcome ──────────────────────────────────────────
-def test_send_whatsapp_is_no_longer_a_live_tier2_action():
-    """
-    It stays in TIER_2_ACTIONS — that list is default-deny, so naming an action
-    there keeps it gated if it is ever implemented for real. It must NOT be in
-    TIER_2_IMPLEMENTED, which is what the report and the demo cite as enforced.
-    """
+def test_explicit_desktop_send_keeps_body_and_consumes_confirmation_once(planner, stub_whatsapp):
+    body = "I am prepared now to go to Sam, please!"
+    request = "send WhatsApp now to +919876543210 saying " + body
+    pending = _exec(planner.process_command(request))
+    assert pending.get("awaiting_tier2_approval"), pending
+    assert stub_whatsapp["opened"] == [("+919876543210", body)]
+    assert not stub_whatsapp["sent"]
+    for _ in range(2):
+        planner.process_command("yes", approval_id=pending["approval_id"], request_id="wa-once")
+    assert stub_whatsapp["sent"] == [{"phone": "+919876543210", "text": body}]
+
+
+def test_send_whatsapp_is_an_implemented_tier2_action():
     assert "send_whatsapp" in TIER_2_ACTIONS
-    assert "send_whatsapp" not in TIER_2_IMPLEMENTED
+    assert "send_whatsapp" in TIER_2_IMPLEMENTED
     assert classify_action_risk("send_whatsapp")[0] == 2
 
 
-def test_nothing_claims_the_message_was_sent(planner, stub_whatsapp):
-    res = _exec(planner.process_command("message +919876543210 saying hello"))
-    assert res.get("message_sent") is False
-    assert res.get("delivery_confirmed") is not True
-    assert "sent" not in res["message"].lower().replace("send.", "")
+def test_desktop_link_falls_back_to_whatsapp_web(monkeypatch):
+    opened = []
+
+    def unavailable(_url):
+        raise OSError("WhatsApp desktop is not installed")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("agents.comms_agent.os.startfile", unavailable, raising=False)
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr("agents.comms_agent.log_action", lambda *_args, **_kwargs: None)
+
+    result = CommunicationAgent().open_whatsapp_chat("+919876543210", "hello there")
+
+    assert result["success"] is True
+    assert result["opened_in"] == "WhatsApp Web"
+    assert result["message_sent"] is False
+    assert opened == [
+        "https://web.whatsapp.com/send?phone=919876543210&text=hello+there"
+    ]
 
 
-def test_the_send_path_is_gone(planner):
-    """A guard against reintroduction. It reported success and did nothing."""
-    assert not hasattr(planner.comms_agent, "send_whatsapp_now")
-    assert "send_whatsapp" not in planner._tier2_executors
+@pytest.mark.parametrize("case", ["ok", "number", "draft", "unknown"])
+def test_desktop_adapter_verifies_chat_and_never_retries(case, monkeypatch):
+    from types import SimpleNamespace
+    from core.pilot.whatsapp import submit
 
+    invoked = []
+    monkeypatch.setattr("core.pilot.whatsapp.time.sleep", lambda _: None)
 
-# `test_auto_send_without_pyautogui_degrades_honestly` was here. It asserted
-# that a missing pyautogui still prepared the message and said so — reasonable
-# cover for a path that no longer exists, since preparing the message is now the
-# only behaviour and needs no optional dependency at all.
+    def control(role, name):
+        return SimpleNamespace(Name=name, ControlTypeName=role+"Control", IsOffscreen=False,
+                               IsPassword=False, IsEnabled=True, AutomationId="",
+                               GetChildren=lambda: [], GetRuntimeId=lambda: role)
+
+    root = control("Window", "")
+    header = control("Header", "+1 555 0102" if case == "number" else "+1 555 0101")
+    field = control("Edit", "Type a message")
+    field.Value = "hello"
+    field.GetValuePattern = lambda: field
+    button = control("Button", "Send")
+
+    def invoke(**kwargs):
+        invoked.append(True)
+        if case == "unknown":
+            raise OSError()
+        field.Value = ""
+
+    button.GetInvokePattern = lambda: SimpleNamespace(Invoke=invoke)
+    root.GetChildren = lambda: [header, field, button]
+
+    def visible():
+        if case == "draft":
+            field.Value = "changed"
+        return "hello" if invoked else ""
+
+    desktop = SimpleNamespace(win=root, window=(1, "whatsapp.exe"), guard=lambda: None, visible_text=visible)
+    if case in {"draft", "number"}:
+        with pytest.raises(ValueError):
+            submit(desktop, "15550101", "hello")
+        assert not invoked
+    else:
+        assert submit(desktop, "15550101", "hello") == (case == "ok")
+        assert invoked == [True]

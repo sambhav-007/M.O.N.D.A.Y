@@ -36,6 +36,7 @@ from ml.intent_classifier import predict_intent
     ("please turn the volume up please", "turn the volume up"),
     ("hey monday what time is it", "what time is it"),
     ("monday, mute", "mute"),
+    ("Well, Monday, can you list all the folders in my desktop", "list all the folders in my desktop"),
 ])
 def test_civilities_come_off_the_edges(typed, bare):
     assert strip_civilities(typed) == bare
@@ -53,6 +54,14 @@ def test_civilities_come_off_the_edges(typed, bare):
 ])
 def test_the_middle_of_a_command_is_never_touched(untouched):
     assert strip_civilities(untouched) == untouched
+
+
+@pytest.mark.parametrize("command", [
+    "Pilot, list all the folders in my desktop",
+    "Olly, what time is it",
+])
+def test_only_monday_is_an_assistant_wake_name(command):
+    assert strip_civilities(command) == command
 
 
 def test_a_command_is_never_stripped_to_nothing():

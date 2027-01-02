@@ -222,6 +222,24 @@ class TestRuthlessAdversarialSuite:
         res = daemon.scan_and_organize_downloads()
         assert "processed" in res
         assert "message" in res
+        assert res["processed"] == 0
+        assert "did not open or move" in res["message"]
+
+    def test_autonomy_scan_does_not_move_or_open_invoice(self, tmp_path, monkeypatch):
+        from pathlib import Path
+        from core.autonomy import AutonomyDaemon
+
+        downloads = tmp_path / "Downloads"
+        downloads.mkdir()
+        invoice = downloads / "invoice-test.pdf"
+        invoice.write_bytes(b"not a real PDF; the scanner must not parse contents")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+        result = AutonomyDaemon().scan_and_organize_downloads()
+
+        assert result["candidates"] == 1
+        assert invoice.exists()
+        assert not (tmp_path / "Documents" / "Accounting").exists()
 
     def test_security_classify_risk_tier1(self):
         """Verifies classify_action_risk for Tier 1 action."""
@@ -243,6 +261,8 @@ class TestRuthlessAdversarialSuite:
         """Verifies boot context scanning returns non-empty dict."""
         boot = self.planner.system_boot_scan()
         assert "user" in boot
+        assert "desktop_files" not in boot
+        assert "document_files" not in boot
 
     def test_planner_voice_toggle(self):
         """Verifies voice output toggle in MasterPlanner."""
@@ -461,8 +481,12 @@ class TestRuthlessAdversarialSuite:
     def test_agent_coder_generate_script_supported_domain(self, monkeypatch, tmp_path):
         """A domain with a real implementation still executes."""
         from core import desktop_paths
+        from agents import coder_agent
 
         monkeypatch.setattr(desktop_paths, "desktop_path", lambda: tmp_path)
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        monkeypatch.setattr(coder_agent, "SCRATCH_DIR", scratch)
         coder = CoderAgent()
         res = coder.generate_and_execute_script("create a desktop folder")
         assert res.get("success") is True
@@ -477,11 +501,7 @@ class TestRuthlessAdversarialSuite:
         assert "not sure how to do that yet" in res.get("message", "")
 
     def test_agent_audio_stop_meeting_recording(self):
-        """Verifies stopping a meeting recording refuses honestly.
-
-        There is no audio capture anywhere in this repo, so there is never a
-        recording to stop. This used to assert `success is True`.
-        """
+        """The meeting summarizer refuses when no meeting is being recorded."""
         audio = AudioSummarizerAgent()
         res = audio.stop_meeting_recording_and_summarize()
         assert res.get("success") is False
@@ -689,9 +709,10 @@ class TestRuthlessAdversarialSuite:
         res = comp.get_desktop_environment_snapshot()
         assert res.get("success") is True
 
-    def test_voice_agent_train_from_reference(self):
+    def test_voice_agent_train_from_reference(self, tmp_path):
         """Verifies voice agent training from reference audio file."""
         voice = VoiceAgent()
+        voice.voice_model.model_path = tmp_path / "monday_voice_profile.joblib"
         res = voice.train_voice("ui/mondayvoice.mp3")
         assert res.get("success") is True
 
@@ -833,7 +854,7 @@ class TestRuthlessAdversarialSuite:
         and was the last live-network dependency in the default selection.
 
         The routing itself is the real defect and is not fixed here — see
-        UPGRADE_PLAN.md §1.2. The marker stops it distorting the suite meanwhile.
+        docs/UPGRADE_PLAN.md §1.2. The marker stops it distorting the suite meanwhile.
         """
         res = self.planner.process_command("search current AI news")
         assert res.get("execution_result") is not None

@@ -2,7 +2,7 @@
 
 21 December 2026 · baseline `8ed1c61` · Windows, Python 3.12, local Ollama `llama3.2:3b` (`a80c4f17acd5`), RTX 4050 Laptop GPU (6 GiB), 16 GB system RAM.
 
-These are handpicked development cases for the [intelligence plan](../INTELLIGENCE_PLAN.md). They isolate decisions that affect how helpful the assistant feels. They cannot estimate overall accuracy.
+These are handpicked development cases for the [intelligence plan](../docs/plans/INTELLIGENCE_PLAN.md). They isolate decisions that affect how helpful the assistant feels. They cannot estimate overall accuracy.
 
 ## What the router chose
 

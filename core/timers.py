@@ -15,7 +15,7 @@ discovered by a user whose reminder never came. It is not a Windows Scheduled
 Task and it does not survive a reboot.
 
 What it does survive is a restart *of the assistant*: timers are written to
-`data/timers.json`, so `TimerService.start()` can report the ones that came due
+the user's local application data folder, so `TimerService.start()` can report the ones that came due
 while nothing was running. A missed timer is reported as missed. The alternative
 — firing four hours late as though nothing happened, or silently dropping it —
 are both worse than saying "this one passed while I was closed".
@@ -40,7 +40,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-STORE_PATH = Path("data") / "timers.json"
+from core.config import TIMERS_PATH
+
+STORE_PATH = TIMERS_PATH
 
 #: How often the tick thread wakes. One second is well inside what a person
 #: notices for a kitchen timer and costs nothing measurable.

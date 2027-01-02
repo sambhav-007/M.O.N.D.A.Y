@@ -8,6 +8,7 @@ import re
 import secrets
 
 from core.providers import request_state, cancelled
+from core.contracts import AgentResult, SystemQuery
 from core.pilot import PilotState, deactivate, is_exit
 from core.pilot.commands import IDLE_S
 
@@ -21,7 +22,9 @@ class Conversation:
     stop: Event = field(default_factory=Event)
     touched: float = field(default_factory=monotonic)
     started: float = 0
-    private: bool = False
+    # Conversation persistence and hosted services stay off unless the user opts
+    # out of private mode for this session.
+    private: bool = True
     metrics: dict = field(default_factory=dict)
     recent_turns: deque = field(default_factory=lambda: deque(maxlen=LIMIT))
     pending_clarification: dict | None = None
@@ -188,6 +191,13 @@ class Sessions:
                 return envelope(cmd, {"success": False, "message": "This request ID is already in use."})
             return previous
         pending = state.pending_clarification or {}
+        # Stop the owner's microphone promptly even when another approval is pending.
+        meeting = re.fullmatch(r"(stop|end|finish|discard) (?:the )?meeting recording[.!]?", cmd, re.I)
+        if meeting and self.audio_summarizer_agent.is_recording:
+            state.pending_clarification = None
+            result = self.audio_summarizer_agent.stop_meeting_recording_and_summarize(
+                discard=meeting[1].casefold() == "discard")
+            return envelope(cmd, result)
         # A stale confirmation must never prevent stopping the microphone.
         stopping = is_exit(cmd) or cmd.lower() in {"/stop", "/new"}
         if not stopping and pending.get("issued") and monotonic() - pending["issued"] > 600:
@@ -199,13 +209,34 @@ class Sessions:
             return envelope(cmd, {"success": False, "error": "STALE_APPROVAL",
                                   "message": "This confirmation has expired. Review the latest prompt."})
         if cmd.lower() in {"/private", "/private on", "/private off", "/new", "/stop"}:
+            recorder = getattr(self, "audio_summarizer_agent", None)
+            discarded = None
+            if recorder and recorder.is_recording and cmd.lower() in {"/stop", "/new"}:
+                discarded = recorder.stop_meeting_recording_and_summarize(discard=True)
             state.reset()
             if cmd.lower().startswith("/private"):
                 state.private = cmd.lower() != "/private off"
             notice = ("Private conversation. Automatic memory and hosted inference are off. "
                       "Explicit actions and their audit records still persist." if state.private
                       else "Conversation reset. Saved memories are unchanged.")
+            if discarded and discarded.get("error") != "NO_ACTIVE_RECORDING":
+                notice += " " + discarded["message"]
+                if not discarded["success"]:
+                    return envelope(cmd, discarded)
             return envelope(cmd, {"success": True, "message": notice, "private": state.private})
+        if cmd.lower() == "/status":
+            from core.capabilities import runtime_capabilities
+            status = runtime_capabilities(self.router.registry)
+            audio, vision = status["audio"], status["vision"]
+            hub = status["integrations"]["home_assistant"]
+            message = (f"{len(status['skills'])} registered skills. "
+                       f"Speech output: {audio['selected_tts'] or 'unavailable'}. "
+                       f"Whisper: {'installed' if audio['local_whisper'] else 'unavailable'}. "
+                       f"Windows OCR helper: {'present' if vision['windows_ocr_helper'] else 'missing'}. "
+                       f"Home Assistant: {'configured' if hub['configured'] else 'needs setup'}. "
+                       "Live connectivity and WhatsApp sign-in haven't been checked.")
+            return envelope(cmd, AgentResult.ok(message, evidence=SystemQuery(
+                source="runtime capability report", detail="local inventory"), data={"capabilities": status}).as_dict())
         if cmd.lower() == "/models":
             import os
             from core.providers import remote_allowed

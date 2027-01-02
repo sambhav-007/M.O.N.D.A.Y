@@ -44,6 +44,9 @@ data/timers.json
 
 # Python runtime & byte-code
 __pycache__/
+.pytest_cache/
+.pytest-scratch/
+.test-tmp/
 *.py[cod]
 *$py.class
 *.so
@@ -51,8 +54,16 @@ __pycache__/
 env/
 venv/
 ENV/
+.venv/
 env.bak/
 venv.bak/
+
+# Packaging and static-analysis outputs
+build/
+dist/
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
 
 # Environment files
 .env
@@ -71,13 +82,13 @@ logs/
 .DS_Store
 Thumbs.db
 
-# Private Local Documentation Suite
-docs/
+# Public and governance documentation is organized under docs/
 
 
 # Vosk speech model (~40 MB, downloaded separately — see ROADMAP Phase 7)
 models/vosk-model-*/
 models/faster-whisper-*/
+models/piper/
 
 # Claude Code workspace config (tooling, not project source)
 .claude/

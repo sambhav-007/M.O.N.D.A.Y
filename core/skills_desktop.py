@@ -15,10 +15,9 @@ clipboard (already a dependency), `ctypes` against `user32` for windows, and
 
 What each refuses to claim
 --------------------------
-* **Finding a file** searches a bounded set of the user's own folders, breadth
-  first, and stops at a cap. It reports how many it looked at, because "no
-  results" from a search that gave up early is a different answer from "no
-  results" from a search that finished.
+* **Finding a file** searches accessible user folders and safe fixed-drive
+  locations, breadth first, and stops at a cap. It skips system, hidden, and
+  credential locations and reports limits and inaccessible folders.
 * **Focusing a window** reports `KeypressSent`-strength evidence at most: the
   API was called and returned. Whether the window came to the front is up to
   the shell, and Windows refuses foreground changes from a background process
@@ -33,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from core.contracts import AgentResult, SystemQuery
+from core.providers import cancelled
 from core.skills import Skill, SkillRegistry
 
 #: Where a file search looks. The user's own folders, not the whole disk: a
@@ -61,6 +61,21 @@ def _search_roots() -> List[Path]:
             continue
         if resolved.exists() and resolved not in seen:
             seen.append(resolved)
+    if sys.platform == "win32":
+        import ctypes
+
+        mask = ctypes.windll.kernel32.GetLogicalDrives()
+        if not mask:
+            raise OSError(ctypes.get_last_error(), "Could not enumerate local drives")
+        for index in range(26):
+            if not mask & (1 << index):
+                continue
+            root = f"{chr(ord('A') + index)}:\\"
+            if ctypes.windll.kernel32.GetDriveTypeW(root) != 3:
+                continue
+            resolved = Path(root)
+            if resolved not in seen:
+                seen.append(resolved)
     return seen
 
 #: A hard cap on how many entries a search will look at. Reported when hit, so
@@ -71,46 +86,90 @@ MAX_SCANNED = 40000
 _SKIP_DIRS = {
     "node_modules", "__pycache__", ".git", ".venv", "venv", "AppData",
     "site-packages", ".cache", "$RECYCLE.BIN", "System Volume Information",
+    "Windows", "Program Files", "Program Files (x86)", "ProgramData",
+    "Recovery", "PerfLogs", "Documents and Settings", "Users",
+    "credentials", "secrets", "ssh", "private",
 }
+_SKIP_DIRS_CASEFOLD = {name.casefold() for name in _SKIP_DIRS}
+_SKIP_FILE_NAMES = {".env", "credentials", "credentials.json", "id_rsa", "id_ed25519"}
+_SKIP_FILE_SUFFIXES = {".pem", ".key", ".p12", ".pfx"}
+_SENSITIVE_FILE_MARKERS = {"credential", "secret", "password", "token", "private_key"}
+
+
+def is_link(path: Path) -> bool:
+    """Also handle Windows junctions on Python versions before Path.is_junction."""
+    import stat
+
+    if path.is_symlink():
+        return True
+    if sys.platform == "win32":
+        attrs = getattr(path.stat(follow_symlinks=False), "st_file_attributes", 0)
+        return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return False
 
 
 def find_files(needle: str, limit: int = 10) -> Dict[str, Any]:
-    """Breadth-first search of the user's folders for a name fragment."""
+    """Breadth-first metadata search of safe accessible locations."""
     needle = (needle or "").strip().strip("\"'").lower()
     if not needle:
         return {"matches": [], "scanned": 0, "capped": False}
 
     matches: List[Path] = []
     scanned = 0
-    queue: List[Path] = _search_roots()
+    errors = 0
+    was_cancelled = False
+    roots = _search_roots()
+    queue = list(roots)
+    visited_roots: List[Path] = []
 
     while queue and len(matches) < limit and scanned < MAX_SCANNED:
+        if cancelled():
+            was_cancelled = True
+            break
         directory = queue.pop(0)
+        if directory in roots and directory not in visited_roots:
+            visited_roots.append(directory)
         try:
             entries = list(directory.iterdir())
-        except (OSError, PermissionError):
+        except OSError:
+            errors += 1
             continue
         for entry in entries:
+            if scanned % 128 == 0 and cancelled():
+                was_cancelled = True
+                break
             scanned += 1
             if scanned >= MAX_SCANNED:
                 break
             try:
+                if is_link(entry):
+                    continue
                 is_dir = entry.is_dir()
             except OSError:
+                errors += 1
                 continue
             if is_dir:
-                if entry.name not in _SKIP_DIRS and not entry.name.startswith("."):
+                if entry.name.casefold() not in _SKIP_DIRS_CASEFOLD and not entry.name.startswith("."):
                     queue.append(entry)
                 continue
-            if needle in entry.name.lower():
+            if (entry.name.casefold() not in _SKIP_FILE_NAMES
+                    and entry.suffix.casefold() not in _SKIP_FILE_SUFFIXES
+                    and not any(marker in entry.name.casefold() for marker in _SENSITIVE_FILE_MARKERS)
+                    and needle in entry.name.casefold()):
                 matches.append(entry)
                 if len(matches) >= limit:
                     break
+        if was_cancelled:
+            break
 
     return {
         "matches": matches,
         "scanned": scanned,
         "capped": scanned >= MAX_SCANNED,
+        "limit_reached": len(matches) >= limit,
+        "errors": errors,
+        "cancelled": was_cancelled,
+        "roots": [str(root) for root in visited_roots],
     }
 
 
@@ -246,6 +305,7 @@ def register_desktop_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="copy_to_clipboard",
+        requires_write_approval=True,
         read_only=False,
         description="Put a given piece of text on the clipboard",
         patterns=[
@@ -359,9 +419,23 @@ def register_desktop_skills(registry: SkillRegistry, planner: Any) -> None:
                 error="FIND_NO_NAME",
             ).as_dict()
 
-        result = find_files(name)
+        try:
+            result = find_files(name)
+        except OSError as exc:
+            return AgentResult.failed(
+                f"I couldn't enumerate the accessible search roots: {exc}",
+                error="FILE_SEARCH_UNAVAILABLE",
+            ).as_dict()
         matches: List[Path] = result["matches"]
         scanned = result["scanned"]
+        roots = result["roots"]
+
+        if result["cancelled"]:
+            return AgentResult.failed(
+                f"Stopped the file search after {scanned:,} entries.",
+                error="CANCELLED",
+                data={"name": name, "scanned": scanned, "roots": roots},
+            ).as_dict()
 
         if not matches:
             # "Nothing found" from a search that gave up early is a different
@@ -369,13 +443,16 @@ def register_desktop_skills(registry: SkillRegistry, planner: Any) -> None:
             gave_up = " (I stopped at the cap, so there may be more)" if result["capped"] else ""
             # The roots are named from the list that was actually walked rather
             # than from a sentence written once and left behind.
-            where = ", ".join(root.name or str(root) for root in _search_roots()[:5])
+            where = ", ".join(Path(root).name or root for root in roots[:5])
+            error_note = (
+                f" I skipped {result['errors']} unreadable folder(s)." if result["errors"] else ""
+            )
             return AgentResult.failed(
                 f"No file matching '{name}' — I looked at {scanned:,} entries "
-                f"under {where}{gave_up}.",
+                f"under {where}{gave_up}.{error_note}",
                 error="FILE_NOT_FOUND",
                 data={"name": name, "scanned": scanned,
-                      "roots": [str(r) for r in _search_roots()]},
+                      "roots": roots, "scan_errors": result["errors"]},
             ).as_dict()
 
         lines = []
@@ -386,8 +463,18 @@ def register_desktop_skills(registry: SkillRegistry, planner: Any) -> None:
                 size = "?"
             lines.append(f"  • {path}  ({size})")
 
+        notes = []
+        if result["limit_reached"]:
+            notes.append("Showing the first 10 matches; there may be more.")
+        if result["capped"]:
+            notes.append(f"Stopped at the {MAX_SCANNED:,}-entry scan cap.")
+        if result["errors"]:
+            notes.append(f"Skipped {result['errors']} unreadable folder(s).")
+        message = f"🔎 {len(matches)} match(es) for '{name}':\n" + "\n".join(lines)
+        if notes:
+            message += "\n\n" + " ".join(notes)
         return AgentResult.ok(
-            f"🔎 {len(matches)} match(es) for '{name}':\n" + "\n".join(lines),
+            message,
             evidence=SystemQuery(
                 source="filesystem walk",
                 detail=f"{scanned:,} entries scanned, {len(matches)} matched",
@@ -396,6 +483,10 @@ def register_desktop_skills(registry: SkillRegistry, planner: Any) -> None:
                 "name": name,
                 "paths": [str(p) for p in matches],
                 "scanned": scanned,
+                "roots": roots,
+                "scan_capped": result["capped"],
+                "limit_reached": result["limit_reached"],
+                "scan_errors": result["errors"],
                 "speech": f"{len(matches)} matches. The first is {matches[0].name}.",
             },
         ).as_dict()
@@ -403,7 +494,7 @@ def register_desktop_skills(registry: SkillRegistry, planner: Any) -> None:
     registry.register(Skill(
         name="find_file", required=("name",), output_type="paths",
         read_only=True,
-        description="Find a file by name in the user's own folders — it searches, it does not open or delete",
+        description="Find a file name in accessible user and safe fixed-drive locations without opening or deleting it",
         patterns=[
             "find [(a|the)] file [(called|named)] {name}",
             "find [(a|the)] (document|doc|pdf) [(called|named)] {name}",

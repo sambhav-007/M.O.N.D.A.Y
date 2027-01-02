@@ -60,8 +60,10 @@ INDEX_PATHS = _cited_paths(INDEX)
 CLO01_PATHS = _cited_paths(CLO01)
 # These are per-machine runtime logs, not committed artifacts.
 _RUNTIME_ARTIFACTS = {
-    "data/action_history.json",
-    "data/action_history.jsonl",
+    "action_history.json",
+    "action_history.jsonl",
+    "user-local-data/action_history.json",
+    "user-local-data/action_history.jsonl",
 }
 _STATIC_INDEX_PATHS = [path for path in INDEX_PATHS if path not in _RUNTIME_ARTIFACTS]
 _STATIC_CLO01_PATHS = [path for path in CLO01_PATHS if path not in _RUNTIME_ARTIFACTS]

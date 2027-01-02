@@ -292,3 +292,66 @@ def test_recall_still_beats_the_web_for_a_memory_lookup(planner):
     pattern, so specificity — not registration order — keeps it.
     """
     assert _route(planner, "look up my exam in my memory")[0] == "recall_memory"
+
+
+@pytest.mark.parametrize(
+    "command,wiki_topic",
+    [
+        ("Who founded Google?", "Google"),
+        ("Tell me who made the www", "World Wide Web"),
+    ],
+)
+def test_factual_origin_questions_use_the_wikipedia_skill(
+    planner, stub_browser, monkeypatch, command, wiki_topic
+):
+    monkeypatch.setattr(planner.router, "llm", None)
+    looked_up = []
+    monkeypatch.setattr(
+        planner.public_api_agent,
+        "get_wikipedia_summary",
+        lambda topic: looked_up.append(topic) or {
+            "success": True, "message": f"Wikipedia summary for {topic}"
+        },
+    )
+
+    result = planner._dispatch_to_agent(command, intent="browser", user_approved=False)
+
+    assert result["success"] is True
+    assert result["message"] == f"Wikipedia summary for {wiki_topic}"
+    assert looked_up == [wiki_topic]
+    assert stub_browser["searched"] == []
+
+
+def test_wikipedia_miss_searches_with_the_full_question(planner, stub_browser, monkeypatch):
+    monkeypatch.setattr(planner.router, "llm", None)
+
+    def wikipedia_miss(topic):
+        assert topic == "Google"
+        return {"success": False}
+
+    monkeypatch.setattr(
+        planner.public_api_agent,
+        "get_wikipedia_summary",
+        wikipedia_miss,
+    )
+    results = [{
+        "snippet": "Larry Page and Sergey Brin founded Google.",
+        "title": "Google",
+        "url": "https://example.test/google",
+    }]
+    def search(query, num_results=5):
+        assert num_results == 3
+        stub_browser["searched"].append(query)
+        return {
+            "success": True, "query": query, "results": results,
+        }
+
+    monkeypatch.setattr(planner.browser_agent, "web_search", search)
+
+    result = planner._dispatch_to_agent(
+        "Who founded Google?", intent="browser", user_approved=False
+    )
+
+    assert result["success"] is True
+    assert stub_browser["searched"] == ["Who founded Google"]
+    assert "Larry Page and Sergey Brin" in result["message"]

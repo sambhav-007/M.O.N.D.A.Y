@@ -215,6 +215,13 @@ def _run(planner, command) -> Dict[str, Any]:
     return planner.process_command(command)["execution_result"]
 
 
+def _run_approved(planner, command) -> Dict[str, Any]:
+    result = _run(planner, command)
+    if result.get("awaiting_write_approval"):
+        result = _run(planner, "yes")
+    return result
+
+
 @pytest.mark.parametrize("command", [
     "set a timer for 10 minutes",
     "set a 5 minute timer",
@@ -223,15 +230,18 @@ def _run(planner, command) -> Dict[str, Any]:
     "wake me in an hour",
 ])
 def test_setting_a_timer_reaches_the_timer(planner, command):
-    result = _run(planner, command)
+    result = _run_approved(planner, command)
     assert result["success"] is True
     assert result["evidence"]["kind"] == "task_queued"
 
 
+@pytest.mark.no_write_autoconfirm
 def test_the_confirmation_admits_it_only_rings_while_running(planner):
     """The one thing a user cannot find out any other way until it is too late."""
-    message = _run(planner, "set a timer for 10 minutes")["message"]
-    assert "while I'm running" in message
+    waiting = _run(planner, "set a timer for 10 minutes")
+    assert waiting["awaiting_write_approval"] is True
+    result = _run(planner, "yes")
+    assert "only while I'm running" in result["message"]
 
 
 @pytest.mark.parametrize("command", [
@@ -240,35 +250,35 @@ def test_the_confirmation_admits_it_only_rings_while_running(planner):
     "alarm at 9pm",
 ])
 def test_setting_an_alarm_reaches_the_alarm(planner, command):
-    assert _run(planner, command)["success"] is True
+    assert _run_approved(planner, command)["success"] is True
 
 
 def test_a_timer_with_no_duration_asks_rather_than_guessing(planner):
-    result = _run(planner, "set a timer")
+    result = _run_approved(planner, "set a timer")
     assert result["success"] is False
     assert result["error"] == "TIMER_NO_DURATION"
 
 
 def test_a_timer_beyond_a_week_is_refused_with_the_reason(planner):
     """It would not survive that long, so promising it would be a lie."""
-    result = _run(planner, "set a timer for 30 days")
+    result = _run_approved(planner, "set a timer for 30 days")
     assert result["success"] is False
     assert result["error"] == "TIMER_TOO_LONG"
 
 
 def test_listing_and_cancelling_round_trip(planner):
-    _run(planner, "set a timer for 10 minutes")
+    _run_approved(planner, "set a timer for 10 minutes")
     listed = _run(planner, "what timers do i have")
     assert listed["success"] is True
     assert "1 pending" in listed["message"]
 
-    cancelled = _run(planner, "cancel my timers")
+    cancelled = _run_approved(planner, "cancel my timers")
     assert cancelled["success"] is True
     assert planner.timer_service.pending() == []
 
 
 def test_cancelling_nothing_is_a_failure_not_a_cheerful_success(planner):
-    result = _run(planner, "cancel my timers")
+    result = _run_approved(planner, "cancel my timers")
     assert result["success"] is False
     assert result["error"] == "TIMER_NOT_FOUND"
 
@@ -305,7 +315,7 @@ def test_a_media_key_claims_only_that_a_key_was_sent(planner, monkeypatch):
     import core.skills_timers as timers_module
 
     monkeypatch.setattr(timers_module, "send_media_key", lambda action: True)
-    result = _run(planner, "next song")
+    result = _run_approved(planner, "next song")
 
     assert result["success"] is True
     assert result["evidence"]["kind"] == "keypress_sent"
@@ -316,7 +326,7 @@ def test_a_platform_without_media_keys_says_so(planner, monkeypatch):
     import core.skills_timers as timers_module
 
     monkeypatch.setattr(timers_module, "send_media_key", lambda action: False)
-    result = _run(planner, "next song")
+    result = _run_approved(planner, "next song")
 
     assert result["success"] is False
     assert result["error"] == "MEDIA_KEY_UNAVAILABLE"

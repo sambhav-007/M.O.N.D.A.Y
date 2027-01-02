@@ -699,6 +699,13 @@ def test_direct_screen_reader_keeps_text_inert(copilot, desktop, monkeypatch):
     assert not desktop.events
 
 
+def test_on_the_screen_followup_uses_local_screen_reader(copilot):
+    result = copilot("On the screen")
+
+    assert result["success"]
+    assert "Display is 42" in result["message"]
+
+
 def test_visual_text_approval_checks_word_and_position(copilot, desktop):
     from core.pilot import screen_text
     assert screen_text.find([[["My", 10, 20, 30, 12], ["Account", 50, 20, 60, 12]]],
@@ -714,13 +721,14 @@ def test_visual_text_approval_checks_word_and_position(copilot, desktop):
     assert copilot("yes")["success"] and desktop.events == [("click", "Account")]
 
 
-def test_goal_proposes_multiple_fresh_steps_and_rotates_approvals(copilot, desktop):
+@pytest.mark.parametrize("command", ["take me to privacy settings", "/pilot goal privacy settings", "/pilot do privacy settings"])
+def test_goal_proposes_multiple_fresh_steps_and_rotates_approvals(copilot, desktop, command):
     desktop.elements = [Element("Settings")]
     def click(item, **kwargs):
         desktop.events.append(item.name)
         desktop.elements = [Element("Privacy")] if item.name == "Settings" else [Element("Cookie preferences")]
     desktop.point = click
-    first = copilot("take me to privacy settings")
+    first = copilot(command)
     assert first["awaiting_tier2_approval"] and "Settings" in first["target"] and not desktop.events
     second = copilot("yes", approval_id=first["approval_id"])
     assert second["awaiting_tier2_approval"] and "Privacy" in second["target"]
@@ -819,3 +827,34 @@ def test_teaching_cancel_and_app_binding(copilot, desktop):
     assert len(desktop.events) == 2
     assert copilot("forget routine focus")["success"]
     assert not copilot("run routine focus")["success"]
+
+
+def test_goal_clarifies_ambiguous_control_before_approval(copilot, desktop):
+    desktop.elements = [Element("Privacy", x=100), Element("Privacy", x=400)]
+    first = copilot("/pilot goal privacy")
+    assert "right" in first["message"].lower()
+    assert copilot("right")["awaiting_tier2_approval"]
+    copilot("no")
+    assert not desktop.events
+
+
+def test_long_sequence_and_dictation_are_preserved():
+    steps = ["click Next"] * 12 + ["type hello then goodbye"]
+    assert pilot.pilot_mode.split_steps(" then ".join(steps)) == steps
+
+
+def test_running_process_and_wait_for_control(copilot, desktop, monkeypatch):
+    controls = desktop.controls
+    desktop.controls = Mock(side_effect=[[], controls(), controls()])
+    assert copilot("focus app demo.exe then wait for Find then click Find")["success"]
+    assert desktop.events == [("click", "Find")]
+    desktop.attach = Mock(side_effect=AssertionError("should not switch to a console"))
+    assert not copilot("focus app cmd.exe")["success"]
+
+
+@pytest.mark.no_write_autoconfirm
+@pytest.mark.parametrize("cmd", ["type a note", "click Find then type a note", "open notepad and type a note"])
+def test_dictation_pauses_before_any_input(copilot, desktop, cmd):
+    assert copilot(cmd)["awaiting_write_approval"]
+    assert not desktop.events
+    copilot("no")

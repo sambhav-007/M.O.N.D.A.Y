@@ -1,4 +1,4 @@
-"""Local, in-memory Vosk transcription with a shared acoustic model."""
+"""Local PCM transcription with shared Whisper and Vosk acoustic models."""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def new_decoder(sample_rate=SAMPLE_RATE, *, path=None):
     return vosk.KaldiRecognizer(_acoustic_model(path), sample_rate)
 
 
-def transcribe_pcm(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> Heard:
+def transcribe_pcm(pcm: bytes, sample_rate: int = SAMPLE_RATE, *, preserve_case: bool = False) -> Heard:
     """Transcribes 16-bit mono PCM offline. Never raises.
 
     Takes bytes rather than a path on purpose: the recording already exists in
@@ -107,6 +107,31 @@ def transcribe_pcm(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> Heard:
     """
     if not pcm:
         return Heard(ok=False, error="NO_AUDIO", detail="nothing was recorded")
+    if len(pcm) % 2 or not isinstance(sample_rate, int) or not 8000 <= sample_rate <= 192000:
+        return Heard(ok=False, error="INVALID_PCM", detail="expected 16-bit mono PCM at 8 to 192 kHz")
+    # Match the completed-utterance path in live voice. No command vocabulary
+    # hints for arbitrary audio. MONDAY_STT=vosk keeps the Vosk-only path.
+    try:
+        from voice import whisper_stt
+        model = whisper_stt.load()
+        if model is not None:
+            audio = pcm
+            if sample_rate != SAMPLE_RATE:
+                import numpy as np
+                from scipy.signal import resample_poly
+                signal = np.frombuffer(pcm, dtype="<i2").astype(float)
+                samples = resample_poly(signal, SAMPLE_RATE, sample_rate)
+                audio = samples.clip(-32768, 32767).astype("<i2").tobytes()
+            text = whisper_stt.recognize(model, audio, hints="")
+            if not text:
+                return Heard(ok=False, engine="whisper", offline=True, error="NO_SPEECH",
+                             detail="no clear speech detected")
+            return Heard(ok=True, transcript=text if preserve_case else text.casefold(),
+                         engine="whisper", offline=True)
+    except Exception as exc:
+        if not vosk_available():
+            return Heard(ok=False, error="WHISPER_FAILED", detail=type(exc).__name__)
+
     if not vosk_available():
         return Heard(
             ok=False,

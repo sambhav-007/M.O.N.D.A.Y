@@ -56,6 +56,7 @@ def answer_first(command, skill):
             "ask_document", "search_documents", "recall_memory", "recall_conversation",
             "get_user_name", "desktop_contents", "tell_time", "tell_date", "calculate",
             "battery_status", "weather", "latest_news", "stock_price", "list_timers",
+            "compose_email",
         })
     if wants_current(text):
         return False
@@ -83,6 +84,7 @@ def shortlist(tools, command):
 
 ANSWER = (
     "You are MONDAY, a helpful personal assistant. Answer the actual request directly. "
+    "Use a calm, warm, thoughtful tone; sound natural and be candid about uncertainty. "
     "Use Windows 11 for desktop questions unless the user specifies another platform. "
     "Avoid speculative settings, invented menu items and shell commands. Be concise by default. "
     "Follow the requested language, format, audience and length. Give enough detail to solve "

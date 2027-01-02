@@ -3,7 +3,7 @@ The audit log — append-only JSON Lines (CLO01 evidence).
 
 `log_action` used to read the whole log, append one entry and write it all back,
 on every action. That is O(file) per call against a file that only ever grows;
-by 2026-08-10 `data/action_history.json` held 19,837 entries / 6.5 MB and the
+by 2026-08-10 the local audit log held 19,837 entries / 6.5 MB and the
 cost was visible in everything the assistant did.
 
 These tests pin the properties the format change is *for*: constant-cost writes,

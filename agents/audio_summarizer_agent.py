@@ -1,19 +1,13 @@
-"""
-M.O.N.D.A.Y. — Live Meeting & System Audio Summarizer Agent
-===========================================================
-Captures active microphone / speaker audio streams during meetings (Google Meet, Zoom, Teams)
-and generates real-time structured bullet-point meeting minutes.
-"""
+"""Microphone capture and extractive notes using local speech recognition."""
 
 from __future__ import annotations
 
-import os
-import sys
-import time
-import json
+import re
+import tempfile
 import threading
 import wave
-from typing import Any, Dict, List, Optional
+from contextlib import ExitStack
+from typing import Any, Dict
 from pathlib import Path
 
 from core.contracts import AgentResult, FileRead, SystemQuery
@@ -21,113 +15,141 @@ from core.security import log_action
 
 
 class AudioSummarizerAgent:
-    """Captures desktop audio streams and synthesizes meeting minutes."""
+    """One active microphone recording, owned by the initiating conversation."""
 
     def __init__(self) -> None:
         self.name = "AudioSummarizerAgent"
         self.is_recording = False
-        self.recorded_transcripts: List[str] = []
-        self._stream: Any = None
-        self._wave_file: Optional[wave.Wave_write] = None
-        self._recording_path: Optional[Path] = None
         self._lock = threading.Lock()
+        self._owner = None
 
-    def start_meeting_recording(self) -> Dict[str, Any]:
-        """Capture microphone PCM until stop is requested."""
+    @staticmethod
+    def _session():
+        from core.providers import request_state
+        return getattr(request_state.get(), "key", "")
+
+    def start_meeting_recording(self, *, keep_audio=False) -> Dict[str, Any]:
+        from core.config import STAGING_DIR
         with self._lock:
             if self.is_recording:
                 return AgentResult.failed("A meeting recording is already running.", error="ALREADY_RECORDING").as_dict()
             try:
-                import sounddevice as sd  # type: ignore
-            except ImportError:
-                return AgentResult.not_configured("Meeting recording", needs="sounddevice and an available microphone").as_dict()
+                import sounddevice as sd
+            except (ImportError, OSError):
+                return AgentResult.not_configured("Meeting recording", needs="sounddevice and a microphone").as_dict()
 
-            output = Path("data") / "staging" / "meeting_recording.wav"
-            output.parent.mkdir(parents=True, exist_ok=True)
+            path = None
             try:
-                wav_file = wave.open(str(output), "wb")
-                wav_file.setnchannels(1)
-                wav_file.setsampwidth(2)
-                wav_file.setframerate(16_000)
+                with ExitStack() as resources:
+                    STAGING_DIR.mkdir(parents=True, exist_ok=True)
+                    # The default file is deleted by the OS on close, even after a crash.
+                    audio = resources.enter_context(tempfile.NamedTemporaryFile(
+                        dir=STAGING_DIR, prefix="meeting-", suffix=".wav", delete=not keep_audio))
+                    if keep_audio:
+                        path = Path(audio.name)
+                    with_stream = ExitStack()
+                    resources.enter_context(with_stream)
+                    writer = with_stream.enter_context(wave.open(audio, "wb"))
+                    writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                    issues = threading.Event()
 
-                def callback(indata: Any, frames: int, timing: Any, status: Any) -> None:
-                    if status:
-                        log_action("meeting_audio_status", str(status), 1, "warning", self.name)
-                    with self._lock:
-                        if self._wave_file is not None:
-                            self._wave_file.writeframes(bytes(indata))
+                    def callback(indata, frames, timing, status):
+                        # PortAudio waits for callbacks at stop. Never take the control lock here.
+                        if status:
+                            issues.set()
+                        try:
+                            writer.writeframesraw(bytes(indata))
+                        except Exception:
+                            issues.set()
+                            raise
 
-                stream = sd.RawInputStream(
-                    samplerate=16_000, channels=1, dtype="int16",
-                    callback=callback, blocksize=800,
-                )
-                stream.start()
+                    stream = sd.RawInputStream(samplerate=16000, channels=1, dtype="int16",
+                                               callback=callback, blocksize=800)
+                    with_stream.callback(stream.close)
+                    stream.start()
+                    with_stream.callback(stream.stop)
+                    self._stream_resources = with_stream
+                    self._resources = resources.pop_all()
+                    self._audio, self._path, self._issues = audio, path, issues
             except Exception as exc:
-                try:
-                    wav_file.close()
-                except Exception:
-                    pass
-                return AgentResult.failed(f"Microphone recording could not start: {exc}", error="AUDIO_CAPTURE_FAILED").as_dict()
-
-            self._wave_file = wav_file
-            self._stream = stream
-            self._recording_path = output
+                if path:
+                    path.unlink(missing_ok=True)
+                return AgentResult.failed(f"Microphone recording could not start ({type(exc).__name__}).",
+                                          error="AUDIO_CAPTURE_FAILED").as_dict()
+            self._owner = self._session()
             self.is_recording = True
-            log_action("start_meeting_recording", str(output), 1, "success", self.name)
-            return AgentResult.ok(
-                f"Meeting recording started at '{output.name}'.",
-                evidence=SystemQuery(source="sounddevice microphone", detail="16 kHz mono PCM"),
-                data={"recording_path": str(output), "recording": True},
-            ).as_dict()
+        retention = f"Keeping audio at {path}." if path else "Temporary audio will be deleted on stop."
+        return AgentResult.ok(
+            f"Recording the microphone. {retention} Say 'stop meeting recording' or 'discard meeting recording'.",
+            evidence=SystemQuery(source="sounddevice microphone", detail="16 kHz mono PCM"),
+            data={"recording": True, "keep_audio": keep_audio},
+        ).as_dict()
 
-    def stop_meeting_recording_and_summarize(self) -> Dict[str, Any]:
-        """Stop capture, transcribe the WAV, and summarise the transcript."""
+    def shutdown(self):
+        """Release input and temporary audio on server shutdown. Finalize any retained WAV."""
         with self._lock:
-            if not self.is_recording or self._stream is None or self._recording_path is None:
-                return AgentResult.failed("No meeting recording is currently running.", error="NO_ACTIVE_RECORDING").as_dict()
-            stream, wav_file, path = self._stream, self._wave_file, self._recording_path
-            self._stream = None
-            self._wave_file = None
-            self._recording_path = None
+            if self.is_recording:
+                self.is_recording = False
+                self._resources.close()
+
+    @staticmethod
+    def _transcribe(audio):
+        from voice import stt
+        with wave.open(audio, "rb") as wav:
+            while pcm := wav.readframes(16000 * 25):
+                heard = stt.transcribe_pcm(pcm, preserve_case=True)
+                if heard.ok:
+                    yield heard.transcript
+                elif heard.error != "NO_SPEECH":
+                    raise RuntimeError(heard.error)
+
+    def stop_meeting_recording_and_summarize(self, *, discard=False) -> Dict[str, Any]:
+        with self._lock:
+            if not self.is_recording or self._session() != self._owner:
+                return AgentResult.failed("No meeting recording is active in this conversation.",
+                                          error="NO_ACTIVE_RECORDING").as_dict()
             self.is_recording = False
+            audio, path, resources, issues = self._audio, self._path, self._resources, self._issues
+            try:
+                self._stream_resources.close()
+            except Exception:
+                issues.set()
         try:
-            stream.stop()
-            stream.close()
-            wav_file.close()
-            from voice import stt
-            pcm = wave.open(str(path), "rb").readframes(-1)
-            heard = stt.transcribe_pcm(pcm, 16_000)
-            if heard.ok:
-                self.recorded_transcripts.append(heard.transcript)
-                result = self.summarize_audio_file(heard.transcript)
-                result.setdefault("recording_path", str(path))
-                return result
-            return AgentResult.failed(
-                f"Recording saved, but transcription was unavailable: {heard.detail or heard.error}",
-                error=heard.error or "TRANSCRIPTION_FAILED",
-                data={"recording_path": str(path)},
-            ).as_dict()
-        except Exception as exc:
-            return AgentResult.failed(f"Meeting recording could not be finalised: {exc}", error="AUDIO_FINALIZE_FAILED").as_dict()
+            with resources:
+                if discard:
+                    result = AgentResult.ok("Recording discarded.", evidence=SystemQuery(
+                        source="microphone", detail="capture stopped")).as_dict()
+                else:
+                    audio.seek(0)
+                    transcript = "\n".join(filter(None, self._transcribe(audio)))
+                    result = self.summarize_audio_file(transcript, inline=True)
+                    if issues.is_set():
+                        result["message"] += " Capture reported an error. Some audio may be missing."
+        except Exception:
+            result = AgentResult.failed("Capture stopped. Check the local speech model and audio device.",
+                                        error="TRANSCRIPTION_FAILED").as_dict()
+        if path and discard:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                return AgentResult.failed(f"Capture stopped. Could not delete {path}.", error="DELETE_FAILED").as_dict()
+        elif path:
+            result["recording_path"] = str(path)
+            result["message"] += f" Recording saved to {path}."
+        return result
 
-    def summarize_audio_file(self, file_path_or_notes: str) -> Dict[str, Any]:
-        """Summarises a transcript file, or notes passed directly as text.
-
-        The empty case used to substitute two invented bullets — "Captured audio
-        transcript processed." and "Main points extracted cleanly." — which
-        described work that had not happened, over content that did not exist.
-        Nothing to summarise is now reported as nothing to summarise.
-        """
-        path_obj = Path(file_path_or_notes)
-        from_file = path_obj.exists() and path_obj.is_file()
-        if from_file:
-            text_content = path_obj.read_text(encoding="utf-8", errors="ignore")
-        else:
-            text_content = file_path_or_notes
+    def summarize_audio_file(self, file_path_or_notes: str, *, inline=False) -> Dict[str, Any]:
+        """Transcribed speech must never be interpreted as a file path."""
+        path_obj = Path(file_path_or_notes) if not inline else None
+        try:
+            from_file = path_obj is not None and path_obj.is_file()
+        except (OSError, ValueError):
+            from_file = False
+        text_content = path_obj.read_text(encoding="utf-8", errors="ignore") if from_file else file_path_or_notes
 
         bullets = [
             line.strip()
-            for line in text_content.splitlines()
+            for line in re.split(r"(?<=[.!?])\s+|\n", text_content)
             if line.strip() and len(line.strip()) > 10
         ]
         if not bullets:

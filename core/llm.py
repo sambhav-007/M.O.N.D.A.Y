@@ -70,7 +70,15 @@ from core.skills import Skill, SkillRegistry
 #:
 #: Anyone re-testing on their own hardware:
 #:     py -3.12 -m reports.stage3_selection --model llama3.2:3b --model llama3.1:8b
-PREFERRED_MODELS = ("llama3.2:3b", "llama3.1:8b", "llama3.2:1b")
+PREFERRED_MODELS = (
+    "llama3.2:3b",
+    "llama3.1:8b",
+    "llama3.2:1b",
+    # Fallback for installs that already have Qwen but none of the evaluated
+    # Llama tags. Keep it after the measured defaults; its larger footprint
+    # makes it a compatibility option, not the general first choice.
+    "qwen2.5:7b",
+)
 
 #: An explicit choice wins outright and is never second-guessed — including when
 #: the named model is absent, because "that model is not pulled" is a more useful

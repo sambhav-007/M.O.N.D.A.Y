@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 import joblib
+from core.config import VOICE_PROFILE_PATH
 
 try:
     import pyttsx3  # type: ignore
@@ -40,7 +41,7 @@ class MondayVoiceModel:
 
     def __init__(self, model_dir: Optional[str] = None) -> None:
         self.root_dir = Path(__file__).resolve().parent.parent
-        self.model_dir = Path(model_dir) if model_dir else self.root_dir / "models"
+        self.model_dir = Path(model_dir) if model_dir else VOICE_PROFILE_PATH.parent
         self.model_dir.mkdir(parents=True, exist_ok=True)
         self.model_path = self.model_dir / "monday_voice_profile.joblib"
         self.ref_audio_path = self.root_dir / "ui" / "mondayvoice.mp3"

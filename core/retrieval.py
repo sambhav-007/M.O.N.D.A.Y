@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import date as calendar_date, datetime, timezone
 import ipaddress
 import os
 import re
@@ -140,6 +140,50 @@ def read_page(url):
         return "", ""
 
 
+def _subjects(query):
+    stem = re.sub(r"^(?:what (?:is|does)|who (?:wrote|invented|made|created)|which country is home to|"
+                  r"when did|where is) (?:the )?", "", query.strip().rstrip("?"), flags=re.I)
+    subject = re.sub(r"^(?:capital|population|currency|president|history) of ", "", stem, flags=re.I)
+    subject = re.sub(r" (?:stand for|land on .+|mean)$", "", subject, flags=re.I)
+    return stem, subject
+
+
+def _wiki_evidence(query, hits):
+    """Fetch article introductions in one request when only search snippets were returned."""
+    from urllib.parse import quote
+    stem, subject = _subjects(query)
+    titles = [s for s in [subject, stem, *(h.get("title") for h in hits)] if s and "|" not in s and len(s) <= 160]
+    if not titles:
+        return []
+    try:
+        response = httpx.get("https://en.wikipedia.org/w/api.php",
+                             params=dict(action="query", prop="extracts", exintro=1, explaintext=1,
+                                         redirects=1, titles="|".join(dict.fromkeys(titles)), exlimit=10,
+                                         format="json", formatversion=2),
+                             headers={"User-Agent": "MONDAY/1.0 (https://github.com/sambhav-007/M.O.N.D.A.Y)"},
+                             timeout=6, follow_redirects=False, trust_env=False)
+        response.raise_for_status()
+        pages = response.json()["query"]["pages"]
+        return [dict(title=page["title"], domain="en.wikipedia.org", kind="page", date="",
+                     url="https://en.wikipedia.org/wiki/" + quote(page["title"].replace(" ", "_"), safe="()"),
+                     excerpt=relevant(" ".join(page["extract"].split()), query))
+                for page in pages if page.get("extract", "").strip()]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def _relevance(query, record):
+    words = set(re.findall(r"\w{2,}", query.casefold())) - ENGLISH_STOP_WORDS
+    text = record["excerpt"].casefold()
+    hits = words.intersection(re.findall(r"\w+", text))
+    relations = re.findall(r"\b(?:capital|population|currency|history) of \w+", query.casefold())
+    exact = any(r in text for r in relations)
+    stem, subject = _subjects(query)
+    title = record["title"].casefold()
+    title_match = title == stem.casefold() or (subject != stem and title == subject.casefold())
+    return (exact, title_match, len(hits), record["kind"] == "page", bool(record["date"]), record["date"])
+
+
 def research(browser, query, emit):
     if not switch("MONDAY_WEB", True):
         return AgentResult.failed("Web access is disabled. I can't check current sources.", error="WEB_OFF").as_dict()
@@ -150,32 +194,79 @@ def research(browser, query, emit):
     hits = response.get("results", [])
     if not hits:
         return AgentResult.failed("I couldn't verify this from current sources.", error="NO_SOURCES").as_dict()
-    records = []
-    seen = set()
+    today = datetime.now(timezone.utc).date()
+    wikipedia = response.get("provider") == "wikipedia"
+    candidates = _wiki_evidence(query, hits) if wikipedia and not cancelled() else []
+    seen = {c["url"] for c in candidates}
     for hit in hits:
-        url = hit.get("url", "")
-        if not url.startswith(("https://", "http://")) or url in seen:
+        url = (hit.get("url") or "").split("#", 1)[0]
+        try:
+            parsed = urlsplit(url)
+            host = (parsed.hostname or "").casefold().rstrip(".").removeprefix("www.")
+        except ValueError:
+            continue
+        if not host or parsed.username is not None or parsed.scheme not in {"https", "http"} or url in seen:
             continue
         if cancelled():
             return AgentResult.failed("Research stopped.", error="CANCELLED").as_dict()
         seen.add(url)
         emit("progress", {"step": "Checking source " + str(len(seen))})
-        body, date = read_page(url)
-        text = body or hit.get("snippet", "")
+        body, date = ("", "") if wikipedia and candidates else read_page(url)
+        text = (body or hit.get("snippet") or "").strip()
         if text:
-            records.append(dict(title=hit["title"], url=url, date=date, excerpt=relevant(text, query),
-                                kind="page" if body else "search snippet"))
+            try:
+                published = calendar_date.fromisoformat(date)
+                date = published.isoformat() if published <= today else ""
+            except (TypeError, ValueError):
+                date = ""
+            candidates.append(dict(title=hit.get("title") or host, url=url, domain=host, date=date,
+                                   excerpt=relevant(text, query), kind="page" if body else "search snippet"))
+    if cancelled():
+        return AgentResult.failed("Research stopped.", error="CANCELLED").as_dict()
+    if not candidates:
+        return AgentResult.failed("No readable evidence was available.", error="NO_SOURCES").as_dict()
+    candidates.sort(key=lambda r: _relevance(query, r), reverse=True)
+    # Return one result per host. Syndicated articles may still be copies.
+    records, domains = [], set()
+    for source in candidates:
+        if source["domain"] not in domains:
+            records.append(source)
+            domains.add(source["domain"])
         if len(records) == 3:
             break
-    if not records:
-        return AgentResult.failed("No readable evidence was available.", error="NO_SOURCES").as_dict()
-    records.sort(key=lambda r: (r["kind"] == "page", bool(r["date"]), r["date"]), reverse=True)
-    lines = [f"Sources checked {datetime.now(timezone.utc).date()} (UTC)."]
+
+    # Only flag text shared verbatim by full pages. Snippets and multiple
+    # hostnames alone cannot establish agreement or independent authorship.
+    shared = {}
+    terms = set(re.findall(r"\w{3,}", query.casefold())) - ENGLISH_STOP_WORDS
+    for n, record in enumerate(records, 1):
+        if record["kind"] != "page":
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+", record["excerpt"]):
+            if (20 <= len(sentence) <= 260 and sentence.endswith((".", "!", "?"))
+                    and not sentence.startswith("\u2026") and terms.intersection(re.findall(r"\w+", sentence.casefold()))):
+                shared.setdefault(sentence, set()).add(n)
+    overlap = next(((s, sorted(ids)) for s, ids in shared.items() if len(ids) > 1), None)
+    lines = [f"Sources checked {today} (UTC)."]
+    if overlap:
+        lines.append(f'Shared wording {" ".join(f"[{i}]" for i in overlap[1])}: "{overlap[0]}" '
+                     "These pages may copy each other.")
+    elif len(domains) == 1:
+        lines.append("Only one site returned readable evidence.")
+    else:
+        lines.append(f"Found {len(domains)} sites. Agreement hasn't been verified.")
     for n, source in enumerate(records, 1):
         date = source["date"] or "date unknown"
         lines.append(f'[{n}] {source["title"]} ({source["kind"]}, {date})\n{source["excerpt"]}\n{source["url"]}')
+    if re.search(r"\b(?:latest|current|recent|today|this week)\b", query, re.I) and not any(x["date"] for x in records):
+        lines.insert(0, "I couldn't verify a current answer. Check the original publisher for updates.")
+    if all(x["kind"] == "search snippet" for x in records):
+        lines.insert(0, "Only search previews were available. I couldn't verify an answer from the pages.")
     if not any(x["date"] for x in records):
         lines.insert(0, "I couldn't establish how recent these results are.")
     return AgentResult.ok("\n\n".join(lines),
-                          evidence=SystemQuery(source="web search", detail=f"{len(records)} sources"),
-                          data={"sources": records, "sources_consulted": len(records)}).as_dict()
+                          evidence=SystemQuery(source="web search", detail=f"{len(records)} sources across {len(domains)} domains"),
+                          data={"sources": records, "sources_consulted": len(records),
+                                "distinct_domains": len(domains), "checked_on": today.isoformat(),
+                                "shared_text_sources": overlap[1] if overlap else [],
+                                "independently_corroborated": False}).as_dict()

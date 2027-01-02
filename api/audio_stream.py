@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import audioop
+import math
 import os
+import sys
 import threading
+from array import array
 from dataclasses import dataclass
 
 
@@ -49,7 +51,14 @@ class PcmVad:
         neural = self._silero_speech(pcm)
         if neural is not None:
             return neural
-        return audioop.rms(pcm, 2) >= self.threshold
+        if len(pcm) % 2:
+            return False
+        samples = array("h")
+        samples.frombytes(pcm)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        mean_square = sum(sample * sample for sample in samples) // len(samples)
+        return math.isqrt(mean_square) >= self.threshold
 
 
 def pcm_duration_seconds(pcm: bytes, sample_rate: int = 16_000) -> float:

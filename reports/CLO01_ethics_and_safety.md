@@ -41,7 +41,7 @@ Actions carry a risk tier (`core/security.py`, PRD §9):
 
 | Tier | Meaning | Behaviour |
 |---|---|---|
-| **1** | Reversible, local, observable | Runs immediately, logged |
+| **1** | Reversible, local, observable | Direct requests run; user-data writes pause for a separate yes/no |
 | **2** | Irreversible or outward-facing | **Stops and asks in its own turn** |
 
 Classification is **default-deny**: `classify_action_risk` returns Tier 2 for any
@@ -59,23 +59,30 @@ the subset with a real implementation behind it, and there are **three**:
 TIER_2_IMPLEMENTED = {"delete_folder", "send_email", "terminate_process"}
 ```
 
-That distinction is deliberate and is itself an ethics claim. Eight policy
-actions — including `delete_file`, `overwrite_file`, `send_whatsapp` and
-`execute_shell` — **do not exist anywhere in the codebase**.
+That distinction is deliberate and is itself an ethics claim. Policy actions
+such as `delete_file`, `overwrite_file` and `execute_shell` **do not exist
+anywhere in the codebase**.
 Reporting a guardrail around a capability the system does not have is not a
 safety property, it is a decoration. The list of what is enforced is kept
 separate from the list of what the policy would cover.
 
-`send_whatsapp` was removed from the implemented set on 2026-08-13 for the
-sharpest version of this reasoning. It gated a simulated Enter keypress that
-fired blind into whatever window had focus after a fixed eight-second sleep, so
-an *approved* send routinely sent nothing while reporting that it had. **A gate
-in front of an action that does not happen is worse than no gate**: it asks the
-user to authorise something and then tells them it was done. WhatsApp now
-prepares the message and stops, which is Tier 1 — nothing leaves the machine, so
-there is nothing to approve.
+The earlier WhatsApp implementation was removed after it gated a simulated
+Enter keypress that fired blindly into the focused window. The current
+implementation is different: a dedicated `send WhatsApp now ...` command asks
+for Tier-2 approval, then checks the signed-in desktop app for the exact draft
+and Send button. It reports an unknown result if the UI cannot expose the sent
+message for verification. This path depends on Windows UI Automation and has
+not yet been validated across WhatsApp Desktop versions.
 
-### 2.3 Why the gate cannot be bypassed
+### 2.3 Tier-1 write permission
+
+The Tier-2 gate remains distinct from the Tier-1 write gate. Skills explicitly
+marked as persisting or entering user data ask before running; the same applies
+to workflow notes/drafts, reminders, brightness, and Pilot text entry. The
+background invoice observer is read-only and no longer creates folders, moves
+PDFs, or reads their contents. Six direct operations require a one-use confirmation matching the session, method, route and parsed values. [API approvals](../docs/API_APPROVALS.md) covers the protocol, local trust boundary and other endpoints. The runtime tests simulate side effects.
+
+### 2.4 Why the Tier-2 gate cannot be bypassed
 
 `require_tier2_approval` takes **no `user_approved` parameter**. It used to, and
 the failure that removed it is the most instructive one in the project:
@@ -137,8 +144,8 @@ Open Interpreter takes.
 ### 3.1 What is recorded
 
 `core.security.log_action` writes one record per action: timestamp, action,
-target, tier, status, agent, and a details dict. Tier-2 actions record their
-whole lifecycle — `awaiting_approval`, then `success`, `cancelled_by_user`, or
+target, tier, status, agent, and a details dict. Gated actions record their
+lifecycle — `awaiting_approval`, then `approved_by_user`, `cancelled_by_user`, or
 `cancelled_new_command`. A user can therefore see not just what ran, but what was
 *proposed* and declined, which is the part that matters for accountability.
 
@@ -190,9 +197,9 @@ The recurring defect in this codebase, across at least six separate occasions in
 its history, was a handler reporting success for something it had not done:
 
 - A meeting recorder printing "🎙️ Capturing meeting audio streams…" while
-  capturing nothing. There is no audio capture anywhere in the repository. A user
-  could leave it running through an hour-long meeting and discover afterwards
-  that there had never been anything to summarise.
+  capturing nothing at the time of that review. The current implementation
+  captures microphone audio when configured, but it does not capture desktop or
+  remote meeting audio. Recording and transcript quality still need evaluation.
 - An inbox reader that checked whether a *token file existed* and returned a
   hardcoded subject and sender ("Project Monday Status Update" from
   `team@monday.ai`) as though fetched.
@@ -313,7 +320,7 @@ choices in it are ethical rather than architectural:
 ## 6. Privacy
 
 - **Nothing leaves the machine unless the command is about leaving the machine.**
-  The offline demo script (`DEMO.md`) is 21 commands long and executed with
+  The offline demo script (`docs/DEMO.md`) is 21 commands long and executed with
   sockets blocked by `tests/test_demo_script.py`.
 - **Memory is local.** SQLite in `data/`, gitignored, never uploaded.
 - **Secrets cannot be committed.** A pre-commit hook in `.githooks/` blocks
@@ -338,11 +345,11 @@ handler that reports only successes.
 
 | Not done | Why it is stated rather than omitted |
 |---|---|
-| No smart-home control | "Pillar 5: IoT" appears in the PRD. The implementation was a function that performed no I/O and returned success. It now answers `NOT_IMPLEMENTED` and names the missing piece |
-| No audio capture, so no meeting summaries | The recorder claimed to be capturing. Answering `NOT_IMPLEMENTED` up front is the only version of this that does not waste an hour of someone's meeting |
-| No WhatsApp *sending* | The deep link pre-fills and declines to send, by anti-spam design. Messages are prepared and the user presses Enter. It reports that the message was **typed**, never that it was delivered |
-| No screen reading without a Gemini key | The analyser used to head its answer "✓ Screen Vision Analysis" and end "Visual Inspection: Onscreen content identified", having identified none — it reports mean pixel brightness |
-| No conversational memory across turns | There is no LLM planner. "Show me those results you just found" cannot work, and the README says so |
+| Smart-home coverage is incomplete | Home Assistant supports lights, switches, fans, media players, covers and locks behind configuration and confirmation. Richer actions and other hubs are not covered |
+| No desktop or remote meeting audio capture | Meeting recording captures microphone audio when the device and local STT are available. It does not capture system or remote meeting audio, and its extractive summary needs quality evaluation |
+| WhatsApp delivery verification is limited | Explicit desktop sending exists behind Tier-2 approval. It requires a signed-in app with accessible controls; the Web fallback only prepares a draft. UI visibility may not prove remote delivery |
+| No general image understanding without a vision model | Pilot can read accessible controls and visible text through the Windows OCR helper. Interpreting arbitrary visual scenes still needs a configured local or remote vision model |
+| No persistent conversation history by default | Conversations retain context during a session. Transcript persistence is opt-in, and saved facts are explicit |
 | No voice cloning | XTTS needs FFmpeg, which Windows Smart App Control blocks outright. Disabling SAC is a one-way switch on a system security control and was out of scope. `voice/tts_bridge.py` is committed as the record of how far it got |
 
 ---
@@ -351,13 +358,13 @@ handler that reports only successes.
 
 | Claim | Artefact | Tests |
 |---|---|---|
-| Irreversible actions stop and ask | `core/tier2.py`, `core/security.py` | `tests/test_tier2_gate.py` (37) |
+| Tier-1 writes and Tier-2 actions require confirmation | `core/planner.py`, `core/tier2.py`, `core/security.py` | `tests/test_tier2_gate.py` (43) |
 | Approval cannot arrive as a flag | `require_tier2_approval` has no such parameter | `tests/test_tier2_gate.py` |
-| Every action is recorded, cheaply | `data/action_history.jsonl` | `tests/test_audit_log.py` (11) |
+| Every action is recorded, cheaply | Local application data `action_history.jsonl` | `tests/test_audit_log.py` |
 | Success requires evidence | `core/contracts.py` | `tests/test_result_contract.py` (23) |
 | A guess cannot execute code | `core/router.py`, `core/skills_system.py` | `tests/test_router.py` (137) |
 | Routing is measured end to end | `reports/routing_evidence.md` | `tests/test_router.py` |
-| The demo runs with no network | `DEMO.md` | `tests/test_demo_script.py` (31) |
+| The demo runs with no network | `docs/DEMO.md` | `tests/test_demo_script.py` (31) |
 | No machine identity in committed test data | `tests/conftest.py` | `tests/test_cassette_hygiene.py` (21) |
 
 Full suite: **1,105 passing, 0 failing, 7 opt-in tests deselected, offline, ~66s** (2026-10-19).

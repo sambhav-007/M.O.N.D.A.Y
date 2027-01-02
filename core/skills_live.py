@@ -352,25 +352,27 @@ def register_live_skills(registry: SkillRegistry, planner: Any) -> None:
         # Wikipedia first: it is a cited encyclopaedia answer rather than a
         # scraped snippet. Phrasal topics ("the capital of France") have no
         # article, so a miss falls through instead of being reported as one.
-        if len(query.split()) <= _MAX_WIKI_WORDS:
-            wiki = planner.public_api_agent.get_wikipedia_summary(query)
+        wiki_topic = "World Wide Web" if query.casefold() == "www" else query
+        if len(wiki_topic.split()) <= _MAX_WIKI_WORDS:
+            wiki = planner.public_api_agent.get_wikipedia_summary(wiki_topic)
             if wiki.get("success"):
                 return wiki
 
-        search = planner.browser_agent.web_search(query, num_results=3)
+        question = _command.strip().strip("\"'").rstrip("?").strip() or query
+        search = planner.browser_agent.web_search(question, num_results=3)
         results = search.get("results", [])
         if not results:
             return AgentResult.failed(
-                f"I couldn't find an answer for '{query}'.",
+                f"I couldn't find an answer for '{question}'.",
                 error=search.get("error", "NO_WEB_RESULTS"),
-                data={"query": query},
+                data={"query": question},
             ).as_dict()
 
         top = results[0]
         return {
             "success": True,
             "intent": "knowledge_question",
-            "query": query,
+            "query": question,
             "sources_consulted": len(results),
             "results": results,
             "evidence": search.get("evidence"),
@@ -383,6 +385,8 @@ def register_live_skills(registry: SkillRegistry, planner: Any) -> None:
         description="Answer a general-knowledge or factual question from Wikipedia or the web — established facts, not today's headlines",
         patterns=[
             "(who is|who was|who are|who were) {topic}",
+            "who (founded|created|invented|made|built|developed|started) [the] {topic}",
+            "tell me who (founded|created|invented|made|built|developed|started) [the] {topic}",
             "(what is|what are|what was|whats|what's) {topic}",
             "(when is|when was|when did|when does) {topic}",
             "(where is|where was|where are) {topic}",
