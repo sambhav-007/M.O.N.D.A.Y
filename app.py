@@ -78,114 +78,21 @@ def start_fastapi_server(listener: socket.socket) -> None:
         raise
 
 
-def launch_native_tkinter_gui(app_url: str) -> None:
-    """Fallback Native Tkinter Desktop Application Window."""
-    import tkinter as tk
-    import json
-    import urllib.request
+def launch_browser_fallback(app_url: str) -> bool:
+    """Open the full WebGL interface if the native webview cannot start."""
+    import webbrowser
 
-    root = tk.Tk()
-    root.title("M.O.N.D.A.Y. — Native Desktop AI Assistant")
-    root.geometry("1100x750")
-    root.configure(bg="#060608")
-
-    # Header
-    hdr = tk.Frame(root, bg="#0c0c12", pady=15, padx=20)
-    hdr.pack(fill="x")
-    title_lbl = tk.Label(
-        hdr, text="🤖 M.O.N.D.A.Y. Native Desktop Shell",
-        font=("Helvetica", 16, "bold"), fg="#ffd700", bg="#0c0c12"
-    )
-    title_lbl.pack(side="left")
-    status_lbl = tk.Label(
-        hdr, text="● Living Entity Active",
-        font=("Helvetica", 11, "bold"), fg="#10b981", bg="#0c0c12"
-    )
-    status_lbl.pack(side="right")
-
-    # Main Body Frame
-    body = tk.Frame(root, bg="#060608", padx=20, pady=20)
-    body.pack(fill="both", expand=True)
-
-    # Entity Visual Canvas Frame (ASCII Living Animation)
-    entity_frame = tk.Frame(body, bg="#0c0c12", highlightbackground="#ff8c00", highlightthickness=1, padx=15, pady=15)
-    entity_frame.pack(side="left", fill="both", expand=True, padx=(0, 10))
-
-    canvas_title = tk.Label(entity_frame, text="LIVING ENTITY CONSCIOUSNESS", font=("Courier", 12, "bold"), fg="#ffaa00", bg="#0c0c12")
-    canvas_title.pack(anchor="w", pady=(0, 10))
-
-    entity_ascii = tk.Text(entity_frame, bg="#060608", fg="#ffd700", font=("Consolas", 10), height=14, borderwidth=0)
-    entity_ascii.pack(fill="both", expand=True)
-
-    ascii_art = """
-             .---.            .---.
-            /     \\          /     \\
-           |   o   |        |   o   |
-            \\     /          \\     /
-             `---'            `---'
-       ________________________________
-      /                                \\
-     |   M.O.N.D.A.Y. 3D ENTITY ACTIVE  |
-     |   Status: IDLE (Breathing)      |
-      \\________________________________/
-               \\            /
-                \\          /
-                 `--------'
-    """
-    entity_ascii.insert("1.0", ascii_art)
-    entity_ascii.config(state="disabled")
-
-    # Right Log Frame
-    log_frame = tk.Frame(body, bg="#0c0c12", highlightbackground="#27272a", highlightthickness=1, padx=15, pady=15)
-    log_frame.pack(side="right", fill="both", expand=True, padx=(10, 0))
-
-    log_title = tk.Label(log_frame, text="MULTI-AGENT EXECUTION LOG", font=("Courier", 12, "bold"), fg="#ffaa00", bg="#0c0c12")
-    log_title.pack(anchor="w", pady=(0, 10))
-
-    log_text = tk.Text(log_frame, bg="#060608", fg="#f4f4f5", font=("Consolas", 10), borderwidth=0)
-    log_text.pack(fill="both", expand=True)
-    log_text.insert("1.0", "🧠 M.O.N.D.A.Y. Engine Online.\nType a command below to execute...\n\n")
-
-    # Command Input Row
-    input_frame = tk.Frame(root, bg="#0c0c12", pady=15, padx=20)
-    input_frame.pack(fill="x")
-
-    cmd_entry = tk.Entry(input_frame, bg="#060608", fg="#ffd700", font=("Consolas", 12), insertbackground="#ffd700")
-    cmd_entry.pack(side="left", fill="x", expand=True, padx=10)
-
-    import http.cookiejar
-    client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-
-    def run_cmd():
-        cmd = cmd_entry.get().strip()
-        if not cmd:
-            return
-        log_text.insert("end", f"\nmonday > {cmd}\n")
-        cmd_entry.delete(0, "end")
-
-        def query_api():
-            try:
-                req = urllib.request.Request(
-                    app_url.removesuffix("/app") + "/agent/execute",
-                    data=json.dumps({"command": cmd}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"}
-                )
-                with client.open(req) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    ic = data.get("intent_classification", {})
-                    exec_res = data.get("execution_result", {})
-                    msg = f"  Intent: {ic.get('predicted_intent')} ({ic.get('confidence')*100:.1f}%)\n  Result: {exec_res.get('message')}\n"
-                    root.after(0, lambda: log_text.insert("end", msg))
-            except Exception as ex:
-                root.after(0, lambda error=str(ex): log_text.insert("end", f"  Error: {error}\n"))
-
-        threading.Thread(target=query_api, daemon=True).start()
-
-    cmd_entry.bind("<Return>", lambda event: run_cmd())
-    btn = tk.Button(input_frame, text="EXECUTE", command=run_cmd, bg="#ff8c00", fg="#000000", font=("Helvetica", 10, "bold"), padx=15)
-    btn.pack(side="right")
-
-    root.mainloop()
+    try:
+        opened = webbrowser.open(app_url)
+    except (OSError, webbrowser.Error) as exc:
+        print(f"❌ Could not open the M.O.N.D.A.Y. UI in a browser: {exc}")
+        return False
+    if not opened:
+        print(f"❌ The default browser did not open the M.O.N.D.A.Y. UI: {app_url}")
+        return False
+    print(f"✓ Opened the full M.O.N.D.A.Y. UI in your browser: {app_url}")
+    print("  Keep this terminal open while using the UI; press Ctrl+C to stop.")
+    return True
 
 
 # Global Configuration Flags
@@ -328,9 +235,24 @@ def main() -> None:
         )
         webview.start()
     except Exception as ex:
-        print(f"🖥️  Launching Native Tkinter Desktop Application Window... (PyWebView: {ex})")
-        launch_native_tkinter_gui(app_url)
+        print(f"⚠️  Native WebView could not start ({ex}); trying your default browser.")
+        if not launch_browser_fallback(app_url):
+            sys.exit(1)
+        try:
+            server_thread.join()
+        except KeyboardInterrupt:
+            print("\nStopping the M.O.N.D.A.Y. server.")
+            return
+        if SERVER_STARTUP_ERROR is not None:
+            print(
+                f"\n❌ The M.O.N.D.A.Y. server stopped: "
+                f"{type(SERVER_STARTUP_ERROR).__name__}: {SERVER_STARTUP_ERROR}"
+            )
+        else:
+            print("\n❌ The M.O.N.D.A.Y. server stopped unexpectedly.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
     main()
+#

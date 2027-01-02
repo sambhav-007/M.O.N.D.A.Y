@@ -18,33 +18,48 @@ dependencies = [
     "scipy>=1.11.0",
     "pillow>=10.2.0",
     "psutil>=5.9.0",
+    "pyperclip>=1.8.2",
     "ollama>=0.5.0",
     "httpx>=0.27.0",
+    "requests>=2.31.0",
     "websockets>=12.0",
     "beautifulsoup4>=4.12.0",
+    "simplematch>=1.4",
     "uiautomation>=2.0.20,<3 ; sys_platform == 'win32'",
-    "pandas>=2.0.0",
-    "scikit-learn>=1.3.0",
+    "pandas>=2.3.3,<3",
+    "pypdf>=4.0.0",
+    "pydantic>=2.7",
+    "mlxtend>=0.23.0",
+    "scikit-learn==1.9.0",
     "fastapi>=0.100.0",
     "uvicorn>=0.22.0",
+    "pywebview>=5.0",
     "rich>=13.0.0",
     "joblib>=1.3.0",
-    "matplotlib>=3.7.0"
+    "matplotlib>=3.7.0",
+    "cryptography>=42.0.0",
+    "python-dotenv>=1.0.0",
 ]
+
+[project.scripts]
+monday = "cli:run_interactive_shell"
+monday-desktop = "app:main"
 
 [project.optional-dependencies]
 integrations = [
     "google-api-python-client>=2.100.0",
+    "google-auth-oauthlib>=1.2.0",
     "pywin32>=306; sys_platform == 'win32'",
     "pycaw>=20240210; sys_platform == 'win32'",
     "playwright>=1.45",
 ]
 voice = [
+    "pyttsx3>=2.99",
     "pygame-ce>=2.5.0",
     "sounddevice>=0.5.0",
     "vosk>=0.3.45",
     "faster-whisper>=1.2.1,<2",
-    "piper-tts>=1.2.0",
+    "piper-tts>=1.5.0",
     "silero-vad>=5.1",
     "torch>=2.3",
 ]
@@ -55,6 +70,7 @@ retrieval = [
     "rank-bm25>=0.2.2",
 ]
 all = [
+    "pyttsx3>=2.99",
     "google-api-python-client>=2.100.0",
     "google-auth-httplib2>=0.2.0",
     "google-auth-oauthlib>=1.2.0",
@@ -65,15 +81,39 @@ all = [
     "sounddevice>=0.5.0",
     "vosk>=0.3.45",
     "faster-whisper>=1.2.1,<2",
-    "piper-tts>=1.2.0",
+    "piper-tts>=1.5.0",
     "silero-vad>=5.1",
     "torch>=2.3",
     "pytesseract>=0.3.13",
     "rank-bm25>=0.2.2",
 ]
 
+[tool.setuptools]
+include-package-data = false
+py-modules = ["app", "cli", "harness"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = [
+    "agents*",
+    "api*",
+    "common*",
+    "core*",
+    "datagen*",
+    "ml*",
+    "models",
+    "data.synthetic",
+    "ui*",
+    "voice*",
+]
+exclude = ["codec*", "docs*", "logs*", "notebooks*", "reports*", "routes*", "skills*", "src*", "tests*"]
+
 [tool.setuptools.package-data]
+"models" = ["intent_classifier.joblib", "intent_classifier.corpus.txt", "task_eta_regressor.joblib"]
+"data.synthetic" = ["commands.csv", "action_tasks.csv", "action_sessions.csv"]
 "core.pilot" = ["LICENSE", "NOTICE", "SOURCES.md", "ocr.ps1"]
+"ui" = ["index.html", "status.html", "mondayvoice.mp3"]
+"ui.vendor" = ["*.js", "*.css", "fonts/*"]
 
 [tool.ruff]
 line-length = 120
