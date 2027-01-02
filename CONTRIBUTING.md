@@ -14,16 +14,16 @@ features.
 
 ## Development setup
 
-The project supports Python 3.11 and newer. Python 3.12 is the tested default
-for the commands below.
+The project supports Python 3.11 and newer. The current install and offline
+test run were verified with Python 3.14.
 
 ```powershell
 git clone https://github.com/sambhav-007/M.O.N.D.A.Y.git
 cd M.O.N.D.A.Y
-py -3.12 -m venv .venv
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 Enable the repository's secret-guard hook once per clone:
@@ -37,13 +37,20 @@ git config core.hooksPath .githooks
 Run the offline suite before opening a pull request:
 
 ```powershell
-py -3.12 -m pytest tests/ -q
+.\.venv\Scripts\python.exe -m pytest tests/ -q
 ```
 
 Network-dependent tests are opt-in. Do not make ordinary tests depend on live
 third-party services; mock or record external responses. Tests should not
 perform real desktop actions, send messages, change system settings, or access
 personal data.
+
+Tests marked `real_audio` use Windows SAPI and local recognizer models. Run them
+separately when those local engines are available:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/ -q -m real_audio
+```
 
 For documentation-only changes, check links and run:
 

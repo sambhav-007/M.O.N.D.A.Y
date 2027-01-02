@@ -1,6 +1,8 @@
 # Conversation and Windows Pilot
 
-Implementation notes for the [intelligence plan](../INTELLIGENCE_PLAN.md) and [OpenUltron integration](../core/pilot/SOURCES.md). The earlier [routing probe](conversation_probe.md) records the baseline.
+Implementation notes for the [intelligence plan](../docs/plans/INTELLIGENCE_PLAN.md) and [OpenUltron integration](../core/pilot/SOURCES.md). The earlier [routing probe](conversation_probe.md) records the baseline.
+
+See the [capability guide](../docs/CAPABILITIES.md), [Windows compatibility log](windows_compatibility.md) and [web evidence review](web_quality.md) for current checks. Earlier evaluations below describe their original environments.
 
 ## Run locally
 
@@ -46,7 +48,7 @@ Pilot operates on the interactive Windows desktop. It can launch Calculator, Not
 
 ### Guided Pilot
 
-Use **“Take me to privacy settings”** or **“Help me find my invoices”** while the app is visible. Pilot tries the visible control names and common menu paths first. For a less direct match, an installed Ollama model can choose a label from the current controls. A second local check can reject an unrelated suggestion. Check the proposal and say **yes** or **no**. Each yes applies to one step. Pilot reads the window again and stops on a repeated step, unchanged controls, changed focus, expiry or four approved steps. A change in the visible controls is evidence of a UI update only. The user still checks the final setting.
+With Pilot active and the target app visible, use **“Take me to privacy settings”**, **“Help me find my invoices”** or **“Pilot goal change the wallpaper”**. Pilot tries visible control names and common menu paths first. For a less direct match, an installed Ollama model can suggest a visible next control. A second local check can reject an unrelated suggestion. Check each proposed step and say **yes** or **no**. Pilot reads the window again after each approved step and stops on a repeated step, unchanged controls, changed focus or expiry. The number of approved navigation steps is no longer fixed. A changed control list only shows that the interface changed. Check whether the requested setting actually took effect.
 
 **“Read this page”** extracts visible text from the active window. For an explanation try **“What does this error mean?”** or **“On this page, when is the meeting?”** If a local answer is unavailable the console shows the excerpt. Treat summaries as interpretations. The reader cannot see text that is off screen. Screen text and button names are untrusted inputs and never become commands. Keep personal content out of view while using the reader, since the result is displayed and may be spoken.
 
@@ -106,7 +108,7 @@ py -3.12 -m reports.intelligence_eval --model llama3.2:3b --model llama3.1:8b
 
 Open the app with `py -3.12 app.py`. Background loading does not open a microphone. Voice is off until you select it. The console reports **Local** after receiving an audio frame. One console owns the microphone at a time. It sends partial and final text over loopback and keeps audio in memory. Executed commands follow the usual conversation and audit settings. Browser recognition is a separate Shift-click option and may use a network service.
 
-The [OpenUltron desktop implementation](https://github.com/codeWithNitish01/OpenUltron/blob/ecba272097ad8c88c69c57ab8f876f6ad1618f75/src/ultron/ultron_desktop.py) uses two local faster-whisper models. Monday keeps Vosk for rapid wake previews when installed and uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) for completed English commands. It decodes input audio after low-frequency noise reduction with CPU int8 inference, a five-candidate beam search, speech filtering and vocabulary hints. If the hinted transcript introduces Pilot and the preliminary decoder did not hear Pilot, Monday checks the audio again without hints. Unresolved conflicts cannot trigger Pilot. Voice mode and push-to-talk share this logic. No raw audio is written to the workspace.
+The [OpenUltron desktop implementation](https://github.com/codeWithNitish01/OpenUltron/blob/ecba272097ad8c88c69c57ab8f876f6ad1618f75/src/ultron/ultron_desktop.py) uses two local faster-whisper models. Monday keeps Vosk for rapid wake previews when installed and uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) for completed English commands. It decodes input audio after low-frequency noise reduction with CPU int8 inference, a five-candidate beam search, speech filtering and vocabulary hints. If the hinted transcript introduces Pilot and the preliminary decoder did not hear Pilot, Monday checks the audio again without hints. Unresolved conflicts cannot trigger Pilot. Voice mode and push-to-talk share this logic. Live commands keep audio in memory. The separate meeting workflow uses a temporary WAV with optional explicit retention.
 
 After installing the dependencies, run `py -3.12 -m voice.whisper_stt --install` once. It verifies the pinned [English base model](https://huggingface.co/Systran/faster-whisper-base.en) files and skips matching local files. No download occurs during recognition. Use `MONDAY_WHISPER_MODEL` to specify an existing compatible local model directory. `MONDAY_STT=vosk` selects the lighter Vosk-only option. Vosk is also used if Whisper is missing or fails to load. Once Voice starts, the microphone panel and console show which engine is active.
 

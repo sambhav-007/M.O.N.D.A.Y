@@ -33,7 +33,7 @@ import pytest
 
 from core.planner import MasterPlanner
 
-DEMO_PATH = Path(__file__).resolve().parent.parent / "DEMO.md"
+DEMO_PATH = Path(__file__).resolve().parent.parent / "docs" / "DEMO.md"
 
 _FENCE = re.compile(r"```(demo-[a-z]+)\n(.*?)```", re.DOTALL)
 
@@ -96,7 +96,7 @@ def no_side_effects(planner, monkeypatch, fake_powershell, tmp_path):
 # ── The file itself ──────────────────────────────────────────────────────────
 def test_the_demo_script_exists_and_has_all_three_blocks():
     """A missing block would make the assertions below vacuously true."""
-    assert DEMO_PATH.exists(), "DEMO.md is the rehearsed script and must exist"
+    assert DEMO_PATH.exists(), "docs/DEMO.md is the rehearsed script and must exist"
     assert len(OFFLINE) >= 15, f"only {len(OFFLINE)} offline demo commands parsed"
     assert len(HONEST) >= 4, f"only {len(HONEST)} honest-failure commands parsed"
     assert NETWORK, "the network block should still be listed, and labelled"

@@ -9,7 +9,7 @@ _Last updated 2026-12-25. Machine runs Windows 11 Home, user `sambh`._
 
 ## December 2026 · Guided Pilot and local screen reading
 
-The [Pilot plan](PILOT_PLAN.md) and [runtime guide](reports/intelligence_upgrade.md#guided-pilot) cover new commands and limits. Start with `core/pilot/navigation.py` for websites, visible positions and named tabs, `perception.py` for reading, `goals.py` for follow-up approval steps and `lessons.py` for explicitly taught routines. The audio pipeline stays continuous. Screen and label interpretation use local services only. Browser searches submit the phrase to the requested site. Routine state is discarded when Pilot exits. Do not log page content or reuse an approval between steps.
+The [Pilot plan](docs/plans/PILOT_PLAN.md) and [runtime guide](reports/intelligence_upgrade.md#guided-pilot) cover new commands and limits. Start with `core/pilot/navigation.py` for websites, visible positions and named tabs, `perception.py` for reading, `goals.py` for follow-up approval steps and `lessons.py` for explicitly taught routines. The audio pipeline stays continuous. Screen and label interpretation use local services only. Browser searches submit the phrase to the requested site. Routine state is discarded when Pilot exits. Do not log page content or reuse an approval between steps.
 
 ## December 2026 · Local voice and Notepad
 
@@ -23,7 +23,7 @@ Say “Settings” or “click on Downloads” directly. The planner checks the 
 
 ## December 2026 · Conversation and Windows Pilot
 
-Start with [runtime setup and verification](reports/intelligence_upgrade.md). The [plan](INTELLIGENCE_PLAN.md) records the previous baseline and target outcomes. The optional [OpenUltron port](core/pilot/SOURCES.md) runs inside MONDAY. No separate Ultron service is required. Use the isolated Windows smoke test before testing real input on a spare desktop.
+Start with [runtime setup and verification](reports/intelligence_upgrade.md). The [plan](docs/plans/INTELLIGENCE_PLAN.md) records the previous baseline and target outcomes. The optional [OpenUltron port](core/pilot/SOURCES.md) runs inside MONDAY. No separate Ultron service is required. Use the isolated Windows smoke test before testing real input on a spare desktop.
 
 ## 0. Changes 2026-08-07 → 08
 
@@ -1373,7 +1373,7 @@ This machine has **no working system Python installer** — the classic MSI fail
 | **Real Python (use this)** | `C:\Users\sambh\AppData\Local\Python\pythoncore-3.12-64\python.exe` | 3.12.10, **has tkinter**. Installed via the **Python Install Manager** MSIX (`py`, `python`, `pymanager` on PATH). Reachable as `py -3.12`. |
 | App/ML deps | (in the real Python above) | numpy/pandas/scikit-learn/rich/mlxtend/fastapi/uvicorn/pydantic/psutil/pypdf/pillow/pygame/**pywebview 6.2.1**/**sounddevice**/**SpeechRecognition**. `shap` **cannot** be installed here — see §8. |
 | Voice-clone venv (parked) | `C:\Users\sambh\monday-tts\` | Isolated venv with torch 2.13+cpu, coqui-tts 0.27.5, torchaudio. **Blocked — see §5.** |
-| Old embeddable (obsolete) | `C:\Users\sambh\Python312emb\` | Lacks tkinter. Ignore/​delete. |
+| Old embeddable (obsolete) | `C:\Users\sambh\Python312emb\` | Lacks tkinter. Ignore/delete. |
 
 ### Run the app
 ```bash
@@ -1474,7 +1474,8 @@ sending is not configured — it does not fake a delivery.
 >
 > Worth knowing: the Tier-2 actions the original note listed (`delete_file`,
 > `overwrite_file`, …) **do not exist** in the codebase. The genuinely reachable
-> Tier-2 surface is now `send_email`, `send_whatsapp` and `terminate_process`
+> Tier-2 surface is now `send_email` and `terminate_process`; WhatsApp only
+> prepares a chat for the user to review and send
 > (`core.security.TIER_2_IMPLEMENTED`). See PRD §3.
 
 ---

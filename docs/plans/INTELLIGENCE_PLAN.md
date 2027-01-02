@@ -1,6 +1,6 @@
 # M.O.N.D.A.Y. intelligence upgrade plan
 
-Proposed 21 December 2026 against `8ed1c61` · [Live routing probe](reports/conversation_probe.md) · [Engineering archive](ROADMAP_ENGINEERING.md)
+Proposed 21 December 2026 against `8ed1c61` · [Live routing probe](reports/conversation_probe.md) · [Engineering archive](docs/ROADMAP_ENGINEERING.md)
 
 [Implementation status, usage and verification](reports/intelligence_upgrade.md) · [OpenUltron files and attribution](core/pilot/SOURCES.md)
 
