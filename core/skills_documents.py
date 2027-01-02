@@ -40,7 +40,6 @@ from typing import Any, Dict, List
 
 from core.contracts import AgentResult, FileCollectionRead, FileRead
 from core.skills import Skill, SkillRegistry
-from core.slot_sanity import looks_like_a_path
 
 #: Extensions `DocumentAgent.read_document_text` can actually read. A folder
 #: search that opened .exe files would waste its budget on binary noise.
@@ -109,7 +108,7 @@ def register_document_skills(registry: SkillRegistry, planner: Any) -> None:
         return agent.ask_document_question(question=question, filepath=str(target))
 
     registry.register(Skill(
-        name="ask_document",
+        name="ask_document", required=("path", "question"), output_type="passages",
         read_only=True,
         description="Answer a question from inside one named document, quoting the passages it found",
         patterns=[
@@ -182,7 +181,8 @@ def register_document_skills(registry: SkillRegistry, planner: Any) -> None:
                 "question": question,
                 "folder": str(directory),
                 "documents_read": len(documents),
-                "passages": len(passages),
+                "passages": len(passages), "sources": passages,
+                "paths": list(dict.fromkeys(str(directory / p["document"]) for p in passages)),
                 "speech": f"{len(passages)} passages across {len(documents)} documents.",
             },
         ).as_dict()

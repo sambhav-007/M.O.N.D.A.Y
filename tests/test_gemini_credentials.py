@@ -64,6 +64,8 @@ def captured_requests(monkeypatch) -> List[urllib.request.Request]:
 
 
 def _use_key(monkeypatch, key: str = FAKE_KEY) -> None:
+    monkeypatch.setenv("MONDAY_REMOTE_LLM", "on")
+    monkeypatch.setenv("MONDAY_SHARE_SCREEN", "on")
     monkeypatch.setenv("GEMINI_API_KEY", key)
 
 

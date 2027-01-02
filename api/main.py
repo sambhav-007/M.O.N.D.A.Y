@@ -7,13 +7,12 @@ for live demonstration, web site integration, and external execution.
 Usage
 -----
     pip install -r requirements.txt
-    uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
+    uvicorn api.main:app --reload --host 127.0.0.1 --port 8000
     # Open: http://localhost:8000/docs
 """
 
 from __future__ import annotations
 
-import io
 import os
 import sys
 import asyncio
@@ -33,7 +32,7 @@ if sys.stderr and hasattr(sys.stderr, "reconfigure"):
 
 import warnings
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Literal
 
 # Allow imports from parent directory
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -45,8 +44,9 @@ import queue
 import threading
 import time
 
-import numpy as np
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+import secrets
+from urllib.parse import urlsplit
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -101,7 +101,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://127.0.0.1:8000", "http://localhost:8000"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -113,7 +113,40 @@ app.include_router(ml_component_router)
 
 
 # ── Request Schemas ────────────────────────────────────────────────────────────
+def _require_local(request):
+    local = {"127.0.0.1", "::1", "localhost"}
+    if request.client and request.client.host != "testclient":
+        if request.client.host not in local or request.url.hostname not in local:
+            raise HTTPException(403, "Desktop commands require a loopback connection.")
+    origin = request.headers.get("origin")
+    if not origin:
+        return
+    denied = HTTPException(403, "Use the local MONDAY console for desktop commands.")
+    try:
+        if urlsplit(origin).hostname not in local:
+            raise denied
+    except ValueError:
+        raise denied from None
+    base = request.base_url
+    if base.scheme in {"ws", "wss"}:
+        base = base.replace(scheme="https" if base.scheme == "wss" else "http")
+    if origin != str(base).rstrip("/"):
+        raise denied
+
+
+def _session(request: Request, response: Response):
+    _require_local(request)
+    session = request.cookies.get("monday_session")
+    if not session or len(session) != 64:
+        session = secrets.token_hex(32)
+        response.set_cookie("monday_session", session, httponly=True, samesite="strict")
+    return session
+
+
 class ExecuteRequest(BaseModel):
+    request_id: str = Field(default="", max_length=100)
+    approval_id: str = Field(default="", max_length=100)
+    conversation_id: str = Field(default="", max_length=100)
     command: str = Field(..., example="organize my Downloads folder", description="Natural language command")
     user_approved: bool = Field(
         default=False,
@@ -203,7 +236,7 @@ async def serve_desktop_app():
 
 
 @app.post("/agent/execute", tags=["Master Planner"])
-def execute_command(req: ExecuteRequest) -> Dict[str, Any]:
+def execute_command(req: ExecuteRequest, request: Request, response: Response) -> Dict[str, Any]:
     """
     **Master Multi-Agent Planner Execution Endpoint**
 
@@ -211,7 +244,9 @@ def execute_command(req: ExecuteRequest) -> Dict[str, Any]:
     Security Tier Check, and dispatches to the correct worker agent.
     """
     planner = get_planner()
-    return planner.process_command(req.command, user_approved=req.user_approved, context=req.context)
+    return planner.process_command(req.command, user_approved=req.user_approved, context=req.context,
+                                   session_id=_session(request, response) + req.conversation_id,
+                                   request_id=req.request_id, approval_id=req.approval_id)
 
 
 #: Sent when the pipeline has produced nothing for this long, so a proxy or a
@@ -232,7 +267,7 @@ def _sse(event: str, data: Dict[str, Any]) -> str:
 
 
 @app.post("/agent/stream", tags=["Master Planner"])
-def stream_command(req: ExecuteRequest) -> StreamingResponse:
+def stream_command(req: ExecuteRequest, request: Request) -> StreamingResponse:
     """
     **The same pipeline as `/agent/execute`, reported as it happens.**
 
@@ -249,7 +284,7 @@ def stream_command(req: ExecuteRequest) -> StreamingResponse:
     |---|---|
     | `classified` | component 2.1 has named an intent |
     | `consulting_model` | stage 3 is being asked — the only slow step |
-    | `token` | a fragment of a model-written answer |
+    | `token` | a fragment of a model-written answer and optional cumulative speech text |
     | `heartbeat` | nothing has happened for a while; the connection is alive |
     | `result` | the final payload, identical to `/agent/execute`'s |
     | `error` | the pipeline raised; the message says what |
@@ -263,6 +298,8 @@ def stream_command(req: ExecuteRequest) -> StreamingResponse:
     its own code repeatedly.
     """
     planner = get_planner()
+    cookie = Response()
+    session = _session(request, cookie) + req.conversation_id
     events: "queue.Queue[Any]" = queue.Queue()
     _DONE = object()
 
@@ -272,6 +309,7 @@ def stream_command(req: ExecuteRequest) -> StreamingResponse:
                 req.command,
                 user_approved=req.user_approved,
                 context=req.context,
+                session_id=session, request_id=req.request_id, approval_id=req.approval_id,
                 on_event=lambda kind, payload: events.put((kind, payload)),
             )
             events.put(("result", result))
@@ -284,6 +322,11 @@ def stream_command(req: ExecuteRequest) -> StreamingResponse:
     worker.start()
 
     def frames():
+        from core import dialogue
+        from core.speech import MAX_SPEECH_CHARS, first_spoken_sentence
+
+        prefix = None
+        spoken = ""
         deadline = time.time() + _STREAM_TIMEOUT_SECONDS
         while True:
             if time.time() > deadline:
@@ -300,17 +343,177 @@ def stream_command(req: ExecuteRequest) -> StreamingResponse:
             if item is _DONE:
                 return
             kind, payload = item
+            if kind == "consulting_model" and dialogue.text_request(req.command):
+                prefix = spoken = ""
+            elif kind == "consulting_remote":
+                prefix = None
+            elif kind == "token" and prefix is not None:
+                prefix += payload.get("text", "")
+                sentence = first_spoken_sentence(prefix, cumulative=True)
+                if sentence and sentence != spoken:
+                    payload = {**payload, "speech": sentence}
+                    spoken = sentence
+                if len(prefix) >= MAX_SPEECH_CHARS:
+                    prefix = None
             yield _sse(kind, payload if isinstance(payload, dict) else {"value": payload})
 
-    return StreamingResponse(
+    response = StreamingResponse(
         frames(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-store",
             # Proxies that buffer would defeat the entire point.
             "X-Accel-Buffering": "no",
         },
     )
+    if "set-cookie" in cookie.headers:
+        response.headers["set-cookie"] = cookie.headers["set-cookie"]
+    return response
+
+
+
+class PilotConsole(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=100)
+    pilot_session: str = Field(min_length=32, max_length=32)
+
+
+class PilotStatusRequest(PilotConsole):
+    microphone: Literal["starting", "listening", "hearing", "speaking", "off", "error", "closed"]
+
+
+@app.post("/agent/pilot/status")
+def pilot_status(body: PilotStatusRequest, request: Request, response: Response):
+    session = _session(request, response) + body.conversation_id
+    return {"active": get_planner().pilot_status(session, body.pilot_session, body.microphone)}
+
+
+@app.websocket("/agent/pilot/entity")
+async def pilot_entity(websocket: WebSocket):
+    """Pull only the small RGBA view of the Three.js scene from the owning console."""
+    from core.pilot.pilot_entity import FRAME_SIZE, FPS
+
+    try:
+        _require_local(websocket)
+        cookie = websocket.cookies.get("monday_session", "")
+        if len(cookie) != 64:
+            raise HTTPException(403)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+    try:
+        message = await asyncio.wait_for(websocket.receive(), timeout=5)
+        hello = PilotConsole(**json.loads(message.get("text", "")))
+        session = get_planner().pilot_console(cookie + hello.conversation_id, hello.pilot_session)
+        if session is None:
+            await websocket.close(code=1008)
+            return
+        state = session.pilot
+        # One outstanding frame at most. The microphone heartbeat owns expiry.
+        while state.active and state.token == hello.pilot_session:
+            start = time.monotonic()
+            await websocket.send_text(str(FRAME_SIZE))
+            message = await asyncio.wait_for(websocket.receive(), timeout=5)
+            if message["type"] == "websocket.disconnect":
+                return
+            pixels = message.get("bytes")
+            if not pixels or len(pixels) != FRAME_SIZE * FRAME_SIZE * 4:
+                await websocket.close(code=1003)
+                return
+            if state.active and state.token == hello.pilot_session:
+                state.entity_frame = (time.monotonic(), pixels)
+            await asyncio.sleep(max(0, 1 / FPS - (time.monotonic() - start)))
+        await websocket.close()
+    except (TypeError, ValueError, TimeoutError):
+        await websocket.close(code=1008)
+    except (WebSocketDisconnect, OSError):
+        pass
+
+
+@app.websocket("/agent/voice/live")
+async def live_voice(websocket: WebSocket):
+    """One opt-in microphone owner. A lost client stops capture, even in silence."""
+    from voice import live
+
+    try:
+        _require_local(websocket)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    stop = threading.Event()
+    from voice.context import PilotContext
+
+    context = PilotContext()
+
+    async def receive_context():
+        # The owner can enable or leave Pilot without dropping an active microphone.
+        while True:
+            message = await websocket.receive()
+            raw = message.get("text", "")
+            if not raw or len(raw) > 256:
+                return
+            try:
+                hello = PilotConsole(**json.loads(raw))
+            except (TypeError, ValueError):
+                return
+            cookie = websocket.cookies.get("monday_session", "")
+            if len(cookie) != 64:
+                return
+            session = get_planner().pilot_console(cookie + hello.conversation_id, hello.pilot_session)
+            context.binding = (session.pilot, hello.pilot_session) if session else None
+
+    worker = None
+    receiver = delivery = None
+    loop = asyncio.get_running_loop()
+    events = asyncio.Queue(maxsize=24)
+
+    def publish(event):
+        def deliver():
+            if not stop.is_set():
+                if events.full():
+                    stop.set()
+                    return
+                events.put_nowait(event)
+        if not stop.is_set():
+            loop.call_soon_threadsafe(deliver)
+
+    try:
+        start = await asyncio.wait_for(websocket.receive_text(), timeout=5)
+        try:
+            options = live.stream_options(start)
+            if options and not options["meter_only"]:
+                options["context"] = context
+        except ValueError:
+            await websocket.close(code=1008)
+            return
+        worker = threading.Thread(target=live.listen, args=(stop, publish), kwargs=options,
+                                  daemon=True, name="monday-local-stt")
+        worker.start()
+        receiver = asyncio.create_task(receive_context())
+        while not stop.is_set():
+            delivery = asyncio.create_task(events.get())
+            done, _ = await asyncio.wait([receiver, delivery], timeout=15, return_when=asyncio.FIRST_COMPLETED)
+            if receiver in done or not done:
+                break
+            event = delivery.result()
+            await asyncio.wait_for(websocket.send_json(event), timeout=3)
+            if event["type"] in {"error", "complete"}:
+                break
+    except (WebSocketDisconnect, TimeoutError, OSError):
+        pass
+    finally:
+        stop.set()
+        for task in (delivery, receiver):
+            if task and not task.done():
+                task.cancel()
+        if worker:
+            await asyncio.to_thread(worker.join, .6)
+        try:
+            await websocket.close()
+        except (RuntimeError, WebSocketDisconnect, OSError):
+            pass
 
 
 @app.websocket("/agent/audio")
@@ -321,6 +524,11 @@ async def realtime_audio(websocket: WebSocket) -> None:
     frames never leave the process; this endpoint is transport plumbing for a
     future offline STT stream and provides immediate barge-in detection today.
     """
+    try:
+        _require_local(websocket)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     vad = PcmVad()
     total_audio = 0.0
@@ -352,7 +560,13 @@ async def realtime_duplex(websocket: WebSocket) -> None:
     ``{"type": "context", "data": {...}}``, or ``{"type": "cancel"}``.
     Binary messages are 16-bit mono PCM frames at 16 kHz.
     """
+    try:
+        _require_local(websocket)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
+    session_id = secrets.token_hex(32)
     session = DuplexSession()
     try:
         while True:
@@ -411,6 +625,7 @@ async def realtime_duplex(websocket: WebSocket) -> None:
                 result = await asyncio.to_thread(
                     planner.process_command,
                     command,
+                    session_id=session_id,
                     context=session.context_for_command(),
                     on_event=lambda event, data: None,
                 )
@@ -538,12 +753,37 @@ async def voice_speak(req: SpeakRequest) -> Dict[str, Any]:
     return _PLANNER.voice_agent.speak(req.text)
 
 
+@app.get("/agent/voice/devices", tags=["Voice Agent"])
+def voice_devices(request: Request):
+    """Return local inputs on demand. No input stream is started."""
+    _require_local(request)
+    from voice import live, stt, whisper_stt
+
+    try:
+        devices = live.input_devices()
+    except Exception as exc:
+        raise HTTPException(503, "Cannot list audio inputs. Check sounddevice and your audio driver.") from exc
+    whisper = whisper_stt.available()
+    return {"inputs": devices, "pause": live.silence_ms(), "whisper": whisper,
+            "adaptive": not os.getenv("MONDAY_VOICE_SILENCE_MS"),
+            "multilingual": whisper_stt.available("hi-IN"),
+            "model_installed": whisper or stt.vosk_available()}
+
+
 @app.get("/agent/voice/listen", tags=["Voice Agent"])
-async def voice_listen(timeout: int = 5, engine: str = "auto") -> Dict[str, Any]:
-    """Listens for voice audio input."""
+def voice_listen(request: Request, timeout: int = 5, engine: str = "auto",
+                 device: str = "", pause: int | None = None,
+                 language: Literal["en", "en-IN", "hi-IN"] = "en") -> Dict[str, Any]:
+    """One-shot recording runs in FastAPI's thread pool, outside the event loop."""
+    _require_local(request)
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Use the local console to activate voice.")
     if _PLANNER is None:
         raise HTTPException(503, "Planner offline.")
-    return _PLANNER.voice_agent.listen(timeout_seconds=timeout, engine=engine)
+    if len(device) > 24 or (pause is not None and not 280 <= pause <= 1100):
+        raise HTTPException(422, "Invalid microphone settings.")
+    return _PLANNER.voice_agent.listen(timeout_seconds=timeout, engine=engine, device=device, pause=pause,
+                                       language=language)
 
 
 
@@ -598,7 +838,6 @@ async def proactive_notifications(limit: int = 20) -> Dict[str, Any]:
 async def xai_explain_endpoint(command: str = "organize my downloads folder") -> Dict[str, Any]:
     """Returns SHAP feature importance breakdown explaining intent & routing decisions."""
     from ml.xai_explainer import explain_command_intent
-    planner = get_planner()
     explanation = explain_command_intent(command)
     return {
         "command": command,
@@ -612,7 +851,7 @@ if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
         "api.main:app",
-        host=os.getenv("API_HOST", "0.0.0.0"),
+        host=os.getenv("API_HOST", "127.0.0.1"),
         port=int(os.getenv("API_PORT", "8000")),
         reload=os.getenv("API_RELOAD", "true").lower() == "true",
         log_level=os.getenv("API_LOG_LEVEL", "info"),

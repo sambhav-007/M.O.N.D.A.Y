@@ -18,6 +18,8 @@ def runtime_capabilities() -> Dict[str, Any]:
     """Report configured and installed capabilities, never inferred ones."""
     root = Path(__file__).resolve().parent.parent
     vosk_model = Path(os.getenv("MONDAY_VOSK_MODEL", str(root / "models" / "vosk-model-small-en-us")))
+    from voice import whisper_stt
+    whisper = whisper_stt.available()
     piper_voice = os.getenv("MONDAY_PIPER_VOICE", "")
     piper_path = Path(piper_voice) if piper_voice else None
     configured_browser_path = os.getenv("PLAYWRIGHT_BROWSERS_PATH")
@@ -30,8 +32,9 @@ def runtime_capabilities() -> Dict[str, Any]:
     return {
         "audio": {
             "microphone_capture": _module("sounddevice"),
-            "offline_stt_package": _module("vosk"),
-            "offline_stt_model": vosk_model.is_dir(),
+            "offline_stt_package": _module("vosk") or _module("faster_whisper"),
+            "offline_stt_model": vosk_model.is_dir() or whisper,
+            "local_whisper": whisper,
             "silero_vad": _module("silero_vad") and _module("torch"),
             "piper_package": _module("piper"),
             "piper_voice": bool(piper_path and piper_path.is_file()),

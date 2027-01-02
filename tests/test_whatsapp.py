@@ -259,7 +259,7 @@ def no_memory_writes(planner, monkeypatch):
     )
     monkeypatch.setattr(
         planner.memory_agent, "recall",
-        lambda query, limit=8: {"matches": [
+        lambda query, limit=8, *, contextual=False: {"matches": [
             {"key": k, "value": v} for k, v in saved.items()
             if query.strip().lower() in k.lower()
         ]},

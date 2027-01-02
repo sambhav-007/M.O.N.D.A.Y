@@ -71,12 +71,12 @@ logs/
 .DS_Store
 Thumbs.db
 
-# Private Local Documentation Suite
-docs/
+# Public & governance documentation lives under docs/ (tracked)
 
 
 # Vosk speech model (~40 MB, downloaded separately — see ROADMAP Phase 7)
 models/vosk-model-*/
+models/faster-whisper-*/
 
 # Claude Code workspace config (tooling, not project source)
 .claude/

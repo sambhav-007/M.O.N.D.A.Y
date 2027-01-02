@@ -78,6 +78,4 @@ discussion thread.
 
 ## Licensing
 
-The repository does not currently contain a `LICENSE` file. Until the project
-declares a license, contributors should not assume that the repository grants
-reuse or redistribution rights.
+The M.O.N.D.A.Y. open-core software is licensed under the **Apache License, Version 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). By submitting a pull request, you agree that your contributions are licensed under Apache 2.0. Brand marks and commercial-tier extensions remain separate as described in `NOTICE`.

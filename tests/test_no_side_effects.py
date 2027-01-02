@@ -59,13 +59,15 @@ def test_the_browser_is_intercepted_for_every_test(no_browser_tabs):
     )
 
 
-def test_drafting_an_email_opens_no_tab(planner, no_browser_tabs):
+def test_drafting_an_email_opens_no_tab(planner, no_browser_tabs, monkeypatch):
     """The exact path the user saw.
 
     `send mail to …` writes a draft, and `draft_email` opens a Gmail compose
     URL. The draft still has to be written — the assertion is that the tab is
     recorded rather than opened.
     """
+    monkeypatch.setenv("MONDAY_GMAIL_DRAFTS", "on")
+    monkeypatch.setattr("agents.comms_agent.create_google_gmail_draft", lambda *a: {})
     planner.process_command('send mail to a@b.com subject "Demo" body "Hello"')
     planner.pending_clarification = None
 
