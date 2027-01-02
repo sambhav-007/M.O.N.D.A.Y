@@ -178,8 +178,6 @@ def split_steps(request):
         steps.append(request[:split.start()].strip())
         request = request[split.end():].strip()
     steps.append(request)
-    if len(steps) > 8:
-        raise ValueError("Please give me up to eight desktop actions at a time.")
     return steps
 
 

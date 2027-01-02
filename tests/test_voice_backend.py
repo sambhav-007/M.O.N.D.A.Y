@@ -16,8 +16,10 @@ which is skipped unless both are actually installed.
 
 from __future__ import annotations
 
+import sys
 import wave
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -53,6 +55,76 @@ def test_synthesis_can_be_switched_off_entirely(monkeypatch):
 
 def test_humanize_text_adds_pauses_without_status_symbols():
     assert tts.humanize_text("✓ Ready: CPU 12%; RAM 40%") == "Ready. CPU 12%. RAM 40%"
+
+
+def test_sapi_prefers_a_male_voice_at_a_calm_rate(monkeypatch, tmp_path):
+    class _Voice:
+        def __init__(self, name, voice_id):
+            self.name = name
+            self.id = voice_id
+
+    class _Engine:
+        def __init__(self):
+            self.properties = {}
+
+        def getProperty(self, name):
+            return [_Voice("Microsoft Zira Desktop", "zira"),
+                    _Voice("Microsoft David Desktop", "david")] if name == "voices" else None
+
+        def setProperty(self, name, value):
+            self.properties[name] = value
+
+        def save_to_file(self, text, path):
+            Path(path).write_bytes(b"wav")
+
+        def runAndWait(self):
+            pass
+
+    pyttsx3 = pytest.importorskip("pyttsx3")
+    engine = _Engine()
+    monkeypatch.setattr(pyttsx3, "init", lambda: engine)
+    monkeypatch.delenv("MONDAY_TTS_RATE", raising=False)
+    result = tts._sapi5("hello", tmp_path / "voice.wav")
+    assert result.ok
+    assert engine.properties["voice"] == "david"
+    assert engine.properties["rate"] == 154
+
+
+@pytest.mark.real_audio
+def test_piper_uses_gentler_slightly_slower_pacing(monkeypatch, tmp_path):
+    observed = {}
+
+    class _SynthesisConfig:
+        def __init__(self, length_scale=None):
+            self.length_scale = length_scale
+
+    class _Voice:
+        @classmethod
+        def load(cls, _path):
+            return cls()
+
+        def synthesize_wav(self, _text, wav, config):
+            observed["length_scale"] = config.length_scale
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(22050)
+            wav.writeframes(b"\x00\x00")
+
+    piper = ModuleType("piper")
+    piper.__path__ = []
+    piper.PiperVoice = _Voice
+    config = ModuleType("piper.config")
+    config.SynthesisConfig = _SynthesisConfig
+    monkeypatch.setitem(sys.modules, "piper", piper)
+    monkeypatch.setitem(sys.modules, "piper.config", config)
+    monkeypatch.setattr(tts, "available_engine", lambda: "piper")
+    monkeypatch.setattr(tts, "configured_piper_voice", lambda: str(tmp_path / "joe.onnx"))
+
+    result = tts.synthesize("Hello there.", tmp_path / "voice.wav")
+
+    assert result.ok is True
+    assert result.engine == "piper"
+    assert observed["length_scale"] == 1.1
 
 
 @pytest.mark.real_audio
@@ -122,6 +194,7 @@ def test_disabled_voice_says_so(monkeypatch):
 # ── Hearing, offline ─────────────────────────────────────────────────────────
 def test_no_model_is_reported_as_not_configured(monkeypatch):
     """A missing 50 MB download is a setup state, not a recognition failure."""
+    monkeypatch.setenv("MONDAY_STT", "vosk")
     monkeypatch.setattr(stt, "vosk_available", lambda: False)
     heard = stt.transcribe_pcm(b"\x00\x00" * 100)
     assert heard.ok is False
@@ -133,9 +206,10 @@ def test_no_audio_is_distinguished_from_no_speech(monkeypatch):
     assert stt.transcribe_pcm(b"").error == "NO_AUDIO"
 
 
-def test_silence_is_not_a_recogniser_failure():
+def test_silence_is_not_a_recogniser_failure(monkeypatch):
     """Reporting "recognition failed" when the user simply did not speak sends
     them to debug a microphone that is fine."""
+    monkeypatch.setenv("MONDAY_STT", "vosk")
     if not stt.vosk_available():
         pytest.skip("no Vosk model installed")
     heard = stt.transcribe_pcm(b"\x00\x00" * 16000)  # one second of digital silence
@@ -237,8 +311,9 @@ def test_speak_then_hear_it_back_with_no_network(tmp_path, phrase, monkeypatch):
     real_tts = importlib.reload(tts)
     if not real_tts.available_engine():
         pytest.skip("no TTS engine installed")
-    if not stt.vosk_available():
-        pytest.skip("no Vosk model installed")
+    from voice import whisper_stt
+    if not stt.vosk_available() and not whisper_stt.available():
+        pytest.skip("no local speech model installed")
 
     wav = tmp_path / "roundtrip.wav"
     spoken = real_tts.synthesize(phrase, wav)
@@ -252,3 +327,25 @@ def test_speak_then_hear_it_back_with_no_network(tmp_path, phrase, monkeypatch):
     assert heard.ok, f"transcription failed: {heard.error} {heard.detail}"
     assert heard.offline is True
     assert heard.transcript == phrase
+
+
+def test_offline_pcm_uses_whisper_at_16khz_without_command_hints(monkeypatch):
+    from voice import whisper_stt
+    model = object()
+    monkeypatch.setattr(whisper_stt, "load", lambda: model)
+    calls = []
+
+    def recognize(actual, audio, hints):
+        calls.append((actual, len(audio), hints))
+        return "One Test Sentence"
+
+    monkeypatch.setattr(whisper_stt, "recognize", recognize)
+    heard = stt.transcribe_pcm(b"\x01\x00" * 22050, 22050)
+    assert heard.ok and heard.engine == "whisper" and heard.offline
+    assert heard.transcript == "one test sentence"
+    assert calls == [(model, 32000, "")]
+
+
+def test_pcm_rejects_invalid_sample_layout():
+    assert stt.transcribe_pcm(b"\x01").error == "INVALID_PCM"
+    assert stt.transcribe_pcm(b"\x01\x00", 0).error == "INVALID_PCM"

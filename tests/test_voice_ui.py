@@ -438,10 +438,64 @@ def test_the_ui_speaks_the_short_form_not_the_message():
 
 def test_the_ui_prefers_a_natural_voice_and_human_pacing():
     html = INDEX.read_text(encoding="utf-8")
-    assert "Microsoft Aria Online (Natural)" in html
-    assert "Microsoft Jenny Online (Natural)" in html
-    assert "u.rate = 0.93 + variation" in html
-    assert "u.pitch = 1.03 +" in html
+    assert "Microsoft Guy Online (Natural)" in html
+    assert "Microsoft David Desktop - English (United States)" in html
+    assert "u.rate = 0.9" in html
+    assert "u.pitch = 0.92" in html
+
+
+def test_the_ui_chooses_a_male_english_voice_without_leaving_local_audio():
+    assert _run_js(r"""
+        Voice.voices = [
+          {name:'Microsoft Zira Desktop', lang:'en-US', localService:true},
+          {name:'Microsoft Guy Online (Natural) - English (United States)', lang:'en-US', localService:false},
+          {name:'Microsoft David Desktop - English (United States)', lang:'en-US', localService:true},
+        ];
+        Voice.local = true;
+        const local = Voice.selectVoice('Hello');
+        Voice.local = false;
+        const natural = Voice.selectVoice('Hello');
+        Voice.speak('Hello there.');
+        console.log(JSON.stringify([local.name, natural.name, Voice.utterance.rate, Voice.utterance.pitch]));
+    """) == [
+        "Microsoft David Desktop - English (United States)",
+        "Microsoft Guy Online (Natural) - English (United States)",
+        0.9,
+        0.92,
+    ]
+
+
+def test_the_ui_uses_local_neural_audio_when_available():
+    assert _run_js(r"""
+        (async () => {
+          const requests = [], played = [];
+          global.fetch = async (url, options) => {
+            requests.push([url, options]);
+            return {ok:true, blob:async () => ({})};
+          };
+          URL.createObjectURL = () => 'blob:local-voice';
+          URL.revokeObjectURL = () => {};
+          global.Audio = class {
+            constructor(src) { this.src = src; }
+            play() { played.push(this.src); return Promise.resolve(); }
+            pause() {}
+            removeAttribute() {}
+          };
+          Voice.neuralVoice = true;
+          Voice.speak('Hello from Monday.');
+          await new Promise(resolve => setImmediate(resolve));
+          console.log(JSON.stringify([
+            requests[0][0], JSON.parse(requests[0][1].body).text, played,
+            Voice.audio.src, Voice.speaking
+          ]));
+        })();
+    """) == [
+        "/agent/voice/audio",
+        "Hello from Monday.",
+        ["blob:local-voice"],
+        "blob:local-voice",
+        True,
+    ]
 
 
 def test_the_ui_speaks_sentence_chunks_with_turn_taking_pauses():

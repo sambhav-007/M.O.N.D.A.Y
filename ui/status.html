@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Capabilities · M.O.N.D.A.Y.</title>
+<style>
+:root { color-scheme: dark; font: 16px/1.5 system-ui,sans-serif; color: #ebf4f6; background: #091218; }
+body { max-width: 1040px; margin: auto; padding: 2rem clamp(1rem,5vw,4rem) 5rem; }
+nav, .row { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; justify-content: space-between; }
+nav { padding-bottom: 1rem; border-bottom: 1px solid #32424a; font-size: .88rem; }
+nav strong { letter-spacing: .18em; }
+a,.yes { color: #72dfce; }
+h1 { font-size: clamp(2rem,5vw,3.1rem); margin: 2rem 0 .5rem; letter-spacing: -.035em; }
+h2 { margin: 0; font-size: 1.35rem; }
+.row { margin-top: 2.5rem; }
+p,.unknown { color: #a7bcc7; }
+.no { color: #f4c78e; }
+button,input { font: inherit; border-radius: .45rem; padding: .55rem .9rem; border: 1px solid #496372; background: #13232c; }
+button { background: #72dfce; border-color: transparent; color: #091218; font-weight: 600; cursor: pointer; }
+button:disabled { opacity: .6; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; font-size: .92rem; }
+td,th { padding: .7rem .85rem; border-bottom: 1px solid #253944; }
+th { background: #14252f; white-space: nowrap; color: #c7dae4; }
+td:first-child { font-weight: 550; }
+#skills td:nth-child(2) { min-width: 15rem; }
+</style>
+</head>
+<body>
+<nav><strong>M.O.N.D.A.Y.</strong><a href="/app">Assistant</a></nav>
+<main>
+<h1>Capabilities</h1>
+<p id="summary" role="status">Reading the local inventory…</p>
+<div class="row"><h2>Integrations</h2><button id="probe" disabled>Check connections</button></div>
+<p>Check the configured Home Assistant API and local Ollama server. A connection check does not test sign-in to other apps, model inference, microphone capture or device actions.</p>
+<div class="scroll"><table>
+<thead><tr><th>Component</th><th>Installed</th><th>Configured</th><th>Reachable</th><th>Tested end to end</th></tr></thead>
+<tbody id="components"></tbody></table></div>
+<div class="row"><h2 id="count">Registered skills</h2><input id="filter" type="search" aria-label="Filter skills" placeholder="Filter skills"></div>
+<p>Approval shows the registry policy. Individual actions can ask for additional review. <a href="/agent/capabilities">View JSON</a></p>
+<div class="scroll"><table>
+<thead><tr><th>Name</th><th>Action</th><th>Tier</th><th>Approval</th><th>Network</th></tr></thead>
+<tbody id="skills"></tbody></table></div>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+let skills = [];
+function row(table, values) {
+  const tr = byId(table).insertRow();
+  for (const value of values) {
+    const td = tr.insertCell();
+    if (value == null) { td.className = 'unknown'; td.textContent = 'Unknown'; }
+    else if (typeof value === 'boolean') {
+      td.className = value ? 'yes' : 'no';
+      td.textContent = value ? 'Yes' : 'No';
+    } else td.textContent = value;
+  }
+}
+function renderSkills() {
+  const term = byId('filter').value.trim().toLowerCase();
+  byId('skills').replaceChildren();
+  const visible = skills.filter(s => (s.name + ' ' + s.description).toLowerCase().includes(term));
+  byId('count').textContent = 'Registered skills (' + visible.length + ' of ' + skills.length + ')';
+  for (const s of visible) row('skills',[s.name, s.description, s.tier, s.approval, s.requires_network]);
+}
+async function refresh(probe) {
+  byId('probe').disabled = true;
+  byId('summary').textContent = probe ? 'Checking configured services…' : 'Reading the local inventory…';
+  try {
+    const response = await fetch('/agent/capabilities' + (probe ? '?probe=true' : ''), {cache:'no-store'});
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    skills = data.skills.sort((a,b) => a.name.localeCompare(b.name));
+    byId('components').replaceChildren();
+    for (const [name, s] of Object.entries(data.availability)) {
+      row('components',[name,s.installed,s.configured,s.reachable,s.end_to_end_tested]);
+    }
+    renderSkills();
+    byId('summary').textContent = 'Speech output · ' + (data.audio.selected_tts || 'off') +
+      '   /   Home Assistant · ' + data.integrations.home_assistant.implemented_device_families.join(', ') +
+      '. Unknown means this check could not determine the state.';
+  } catch {
+    byId('summary').textContent = 'Could not refresh the inventory. Check the local server and try again.';
+  } finally { byId('probe').disabled = false; }
+}
+byId('filter').oninput = renderSkills;
+byId('probe').onclick = () => refresh(true);
+refresh(false);
+</script>
+</body>
+</html>

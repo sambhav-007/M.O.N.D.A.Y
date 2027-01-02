@@ -99,9 +99,12 @@ def test_browser_renders_same_scene_when_the_main_view_stops_animating():
     playwright = pytest.importorskip("playwright.sync_api")
     with playwright.sync_playwright() as pw:
         try:
-            browser = pw.chromium.launch(
-                channel=None if Path(pw.chromium.executable_path).exists() else "chrome",
-                headless=True, args=["--enable-unsafe-swiftshader"])
+            options = dict(headless=True, args=["--enable-unsafe-swiftshader"])
+            try:
+                # Playwright can install just the headless shell.
+                browser = pw.chromium.launch(**options)
+            except playwright.Error:
+                browser = pw.chromium.launch(channel="chrome", **options)
         except playwright.Error as exc:
             pytest.skip(f"Local Chromium is unavailable: {exc}")
         try:

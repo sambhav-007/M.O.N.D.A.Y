@@ -130,6 +130,43 @@ def test_desktop_contents_uses_resolved_desktop_path(planner, tmp_path, monkeypa
     assert result["names"] == ["visible.txt"]
 
 
+def test_polite_folder_listing_reads_only_direct_desktop_folders(planner, tmp_path, monkeypatch):
+    from core import desktop_paths
+
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    (desktop / "Projects").mkdir()
+    (desktop / "Notes").mkdir()
+    (desktop / ".hidden-folder").mkdir()
+    (desktop / "readme.txt").write_text("not a folder", encoding="utf-8")
+    monkeypatch.setattr(desktop_paths, "desktop_path", lambda: desktop)
+
+    command = "Well, Monday, can you list all the folders in my desktop"
+    decision = _route(planner, command)
+    assert decision.skill is not None
+    assert decision.skill.name == "list_desktop_folders"
+
+    result = _run(planner, command)
+    assert result["success"] is True
+    assert result["folders"] == [".hidden-folder", "Notes", "Projects"]
+    assert result["folder_count"] == 3
+    assert "readme.txt" not in result["message"]
+    assert "Projects" in result["speech"]
+
+
+def test_folder_listing_reports_an_empty_desktop(planner, tmp_path, monkeypatch):
+    from core import desktop_paths
+
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    monkeypatch.setattr(desktop_paths, "desktop_path", lambda: desktop)
+
+    result = _run(planner, "list all folders on my desktop")
+    assert result["success"] is True
+    assert result["folders"] == []
+    assert "0 folders" in result["message"]
+
+
 # ── Clipboard ────────────────────────────────────────────────────────────────
 class _FakeClipboard:
     """Stands in for pyperclip, so the suite never touches the real clipboard."""
@@ -256,6 +293,20 @@ def test_a_search_finds_a_file_by_name_fragment(tmp_path, monkeypatch):
     assert result["capped"] is False
 
 
+def test_a_search_covers_each_safe_local_root(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    target = second / "project-notes.txt"
+    target.write_text("contents are not needed for filename discovery", encoding="utf-8")
+
+    monkeypatch.setattr(desktop, "_search_roots", lambda: [first, second])
+    result = desktop.find_files("project-notes")
+
+    assert result["matches"] == [target]
+    assert result["roots"] == [str(first), str(second)]
+
+
 def test_a_search_skips_the_folders_that_are_never_the_answer(tmp_path, monkeypatch):
     """`node_modules` and friends are expensive and never what was meant."""
     junk = tmp_path / "node_modules" / "deep"
@@ -264,6 +315,19 @@ def test_a_search_skips_the_folders_that_are_never_the_answer(tmp_path, monkeypa
 
     monkeypatch.setattr(desktop, "_search_roots", lambda: [tmp_path])
     assert desktop.find_files("budget")["matches"] == []
+
+
+def test_a_search_skips_credential_files_and_folders(tmp_path, monkeypatch):
+    secrets = tmp_path / "credentials"
+    secrets.mkdir()
+    (secrets / "token-backup.txt").write_text("never read", encoding="utf-8")
+    (tmp_path / ".env").write_text("never read", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("ordinary file", encoding="utf-8")
+
+    monkeypatch.setattr(desktop, "_search_roots", lambda: [tmp_path])
+
+    assert desktop.find_files("token")["matches"] == []
+    assert desktop.find_files(".env")["matches"] == []
 
 
 def test_a_search_stops_at_its_cap_and_admits_it(tmp_path, monkeypatch):
@@ -275,6 +339,17 @@ def test_a_search_stops_at_its_cap_and_admits_it(tmp_path, monkeypatch):
     result = desktop.find_files("nothing_matches_this")
 
     assert result["capped"] is True
+    assert result["matches"] == []
+
+
+def test_a_search_stops_when_cancelled(tmp_path, monkeypatch):
+    (tmp_path / "target.txt").write_text("contents", encoding="utf-8")
+    monkeypatch.setattr(desktop, "_search_roots", lambda: [tmp_path])
+    monkeypatch.setattr(desktop, "cancelled", lambda: True)
+
+    result = desktop.find_files("target")
+
+    assert result["cancelled"] is True
     assert result["matches"] == []
 
 

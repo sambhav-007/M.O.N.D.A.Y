@@ -230,7 +230,18 @@ def _goal(desktop, state, destination, previous=None):
     if item is None:
         return result, "checked window after approved navigation"
     state.title = desktop.current_title() if hasattr(desktop, "current_title") else desktop.title
-    _safe(item, click="click")
+    if "label" not in result:
+        state.choice = targets.Choice(state.window, state.title, item, "click", time.monotonic() + 45,
+                                      review=True, goal=result)
+        raise ChooseTarget(state.choice.question())
+    return _review_goal(item, result)
+
+
+def _review_goal(item, result):
+    try:
+        _safe(item, click="click")
+    except ReviewClick:
+        pass  # Every navigation proposal needs review, including sensitive labels.
     raise ReviewClick(item, "click", goal=result)
 
 
@@ -252,8 +263,6 @@ def _approved_click(desktop, state, snapshot):
         raise ValueError("The control changed. Nothing was clicked. Please repeat the button name.")
     item = matches[0]
     goal = snapshot.get("goal")
-    if goal and time.monotonic() >= goal["deadline"]:
-        raise ValueError("This navigation request expired. Nothing was clicked.")
     if not state.active or cancelled():
         raise ValueError("Pilot stopped. Nothing was clicked.")
     desktop.point(item, click=True, double=snapshot["verb"] == "double click", right=snapshot["verb"] == "right click")
@@ -318,6 +327,8 @@ def _write_note(desktop, state, value, emit):
 
 _APPS = r"calculator|notepad|(?:google )?chrome|(?:microsoft )?edge|firefox|file explorer|vs code|settings"
 _LAUNCH = re.compile(rf"^(?:open|start|launch|switch to|focus) (?:the )?({_APPS})$", re.I)
+_FOCUS_APP = re.compile(r"(?:focus|switch to) (?:the )?(?:running )?(?:app|application) ([\w.-]+)", re.I)
+_WAIT_FOR = re.compile(r"wait (?:for|until) (?:the )?(.+?)(?: (?:appears|is visible))?", re.I)
 _APP_SUFFIX = re.compile(rf"\s+(?:in|on) (?:the )?({_APPS})$", re.I)
 _POINT = re.compile(r"(?:(double|right) )?(click|point at|hover over|move (?:the )?cursor to) (.+)", re.I)
 _TYPING = re.compile(r'type (?:"([^"\r\n]{1,500})"|(.{1,500}?)) (?:into|in) (.+)', re.I)
@@ -325,6 +336,17 @@ _INSPECT = {"show controls", "list controls", "what can i click", "inspect", "re
 _NAV = {"tab", "up", "down", "left", "right", "escape", "pageup", "pagedown", "home", "end",
         "ctrl+tab", "ctrl+shift+tab", "shift+tab", "ctrl+f", "ctrl+l", "ctrl+t", "ctrl+a",
         "ctrl+c", "alt+left", "alt+right", "f5"}
+
+
+def requires_write_permission(command):
+    """True for Pilot actions that enter text or modify saved routines."""
+    text = _MODE.sub("", command.strip()).strip()
+    return bool(
+        _TO_NOTEPAD.fullmatch(text)
+        or any(re.search(r"^(?:type |(?:open|start) (?:the )?notepad .*?\btype )",
+                         targets.normalize(step), re.I) for step in pilot_mode.split_steps(text))
+        or re.search(r"\b(?:teach|forget|delete|remove)\b.*\b(?:routine|lesson|macro)\b", text, re.I)
+    )
 
 
 def _attach(desktop, state, name="", *, previous=None, launch=False):
@@ -384,6 +406,10 @@ def _chosen(desktop, state, choice, selected):
     if (desktop.title != choice.title or selected not in current
             or time.monotonic() >= choice.deadline):
         raise ValueError("That control changed. Please repeat the button name.")
+    if choice.goal:
+        label = targets.label(selected)
+        return _review_goal(selected, dict(choice.goal, label=label[:80],
+                                           history=(*choice.goal["history"], targets.key(label))))
     return _act(desktop, state, selected, choice.verb, review=choice.review or not selected.name)
 
 
@@ -412,6 +438,25 @@ def _run(desktop, state, text, emit, *, answer="", retry=False):
         if not pointed or time.monotonic() >= pointed.deadline:
             raise ValueError("Point at a control first, or say its name.")
         return _chosen(desktop, state, pointed, pointed.candidates[0])
+    if app := _FOCUS_APP.fullmatch(text):
+        # Bind only to an existing process, never start an arbitrary executable.
+        name = app[1].casefold().removesuffix(".exe")
+        if not name or name + ".exe" in _BLOCKED:
+            raise ValueError("Choose a running desktop application.")
+        _attach(desktop, state, name, launch=False)
+        if state.window[-1].casefold() != name + ".exe":
+            raise ValueError("I couldn't verify that application. Say its process name.")
+        return f"Focused {state.window[-1]}.", "running application"
+    if wait := _WAIT_FOR.fullmatch(text):
+        _attach(desktop, state)
+        deadline = time.monotonic() + 15
+        while state.active and time.monotonic() < deadline:
+            pilot_mode._check(desktop)
+            match = targets.find(desktop.controls(), wait[1])
+            if match.items and not match.review:
+                return f"{wait[1]} is visible.", "accessible control observed"
+            time.sleep(.15)
+        raise ValueError(f"I didn't see {wait[1]} appear. Stopped before the next step.")
     if perception.reading(text):
         _attach(desktop, state)
         return perception.describe(desktop, text)
@@ -554,7 +599,8 @@ def accepts(command, state):
     first = pilot_mode.first_step(text)
     return bool(lessons.parse(text) or tabs.parse(first) or navigation.parse(first) or perception.reading(first) or goals.parse(first)
                 or (first.startswith("open ") and navigation._POSITION.fullmatch(first[5:]))
-                or arithmetic(text) or _LAUNCH.fullmatch(first) or text in _INSPECT
+                or arithmetic(text) or _LAUNCH.fullmatch(first) or _FOCUS_APP.fullmatch(first)
+                or _WAIT_FOR.fullmatch(first) or text in _INSPECT
                 or (state.choice and (text in {"cancel", "no", "never mind"}
                                       or state.choice.is_direction(text) or state.choice.choose(text)))
                 or re.match(r"^(?:(?:double |right )?click |move (?:the )?(?:mouse|cursor)|"
@@ -620,6 +666,8 @@ def handle(state, command, emit, *, answer="", approval=None, approved_click=Non
             state.window = None
             state.controls.clear()
         action = _MODE.sub("", text).strip()
+        if _MODE.match(text) and action.lower().startswith("do "):
+            action = "goal " + action[3:]
         action = targets.normalize(action)
         teaching = state.book.teaching
         recorded = len(state.book.steps)

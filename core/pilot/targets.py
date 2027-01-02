@@ -180,6 +180,7 @@ class Choice:
     verb: str
     deadline: float
     review: bool = False
+    goal: dict | None = None
 
     def question(self):
         items = self.candidates

@@ -197,6 +197,33 @@ def test_input_catalog_never_opens_a_device_and_survives_reordering(monkeypatch)
     audio.RawInputStream.assert_not_called()
 
 
+def test_local_neural_voice_audio_is_loopback_only_and_cleans_up(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from api import main
+    from voice import tts
+
+    monkeypatch.setattr(main, "STAGING_DIR", tmp_path)
+    monkeypatch.setattr(tts, "available_engine", lambda: "piper")
+
+    def synthesize(text, output):
+        Path(output).write_bytes(b"RIFF")
+        return tts.Spoken(ok=True, engine="piper", path=str(output))
+
+    monkeypatch.setattr(tts, "synthesize", synthesize)
+    monkeypatch.setattr(tts, "iter_pcm_chunks", lambda path: iter([Path(path).read_bytes()]))
+    client = TestClient(main.app, base_url="http://127.0.0.1:8390")
+    assert client.get("/agent/voice/engine").json() == {"engine": "piper"}
+    denied = client.post("/agent/voice/audio", json={"text": "hello"},
+                         headers={"origin": "https://outside.invalid"})
+    assert denied.status_code == 403
+    response = client.post("/agent/voice/audio", json={"text": "hello"})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.content == b"RIFF"
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize("rate,channels", [(8000, 1), (16000, 1), (44100, 1), (48000, 2)])
 def test_native_input_rates_preserve_pitch_length_and_level(rate, channels):
     count = rate * live.FRAME_MS // 1000

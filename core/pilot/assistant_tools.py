@@ -140,16 +140,24 @@ def _brightness(level):
     return AgentResult.failed("I couldn't verify brightness on this display.", error="BRIGHTNESS_UNKNOWN").as_dict()
 
 
-def dispatch(planner, command):
+def dispatch(planner, command, *, approved=False):
     text = command.strip().rstrip(".!")
     brief = re.fullmatch(r"(?:(?:give me |show )?(?:my )?morning brief(?:ing)?|/brief)( online)?(?: in ([\w .-]{2,60}))?", text, re.I)
     if brief:
         return _brief(planner, bool(brief[1] or brief[2]), brief[2] or "")
     match = re.fullmatch(r"remind me to (.{1,160}) (at|in) (.{1,50})", text, re.I)
     if match:
+        if not approved:
+            return planner._request_write_permission(
+                command, "set a reminder", executor="workflow"
+            )
         return _reminder(planner, *match.groups())
     level = re.fullmatch(r"set (?:my |the )?(?:display |screen )?brightness (?:to )?(\d{1,3})(?:%| percent)?", text, re.I)
     if level:
+        if not approved:
+            return planner._request_write_permission(
+                command, "change the display brightness", executor="workflow"
+            )
         return _brightness(int(level[1]))
     return None
 

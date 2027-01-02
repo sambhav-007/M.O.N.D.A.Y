@@ -234,6 +234,7 @@ _APPS = {
     "calculator": "calculatorapp",
     "notepad": "notepad",
     "terminal": "windowsterminal",
+    "whatsapp": "whatsapp",
 }
 
 

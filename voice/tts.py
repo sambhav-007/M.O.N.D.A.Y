@@ -39,10 +39,15 @@ from importlib.util import find_spec
 from dataclasses import dataclass
 from pathlib import Path
 
-#: Set to a Piper voice `.onnx` to use Piper. Without it Piper is skipped even
-#: when installed — a voice model is a separate ~60 MB download and guessing at
-#: a path would produce a failure that looks like a bug.
-PIPER_VOICE = os.environ.get("MONDAY_PIPER_VOICE", "")
+#: Set to a Piper voice `.onnx` to override the bundled local model path.
+_DEFAULT_PIPER_VOICE = Path(__file__).resolve().parents[1] / "models" / "piper" / "en_US-joe-medium.onnx"
+
+
+def configured_piper_voice() -> str:
+    """Return the current Piper model setting, including runtime env changes."""
+    return os.environ.get("MONDAY_PIPER_VOICE", "") or (
+        str(_DEFAULT_PIPER_VOICE) if _DEFAULT_PIPER_VOICE.is_file() else ""
+    )
 
 #: `MONDAY_TTS=off` silences backend synthesis entirely. Exists because the
 #: desktop UI speaks in the browser, and two voices saying the same sentence is
@@ -77,7 +82,8 @@ def available_engine() -> str:
     """The engine that would be used, or "" if none. Cheap and side-effect free."""
     if os.environ.get("MONDAY_TTS", "").strip().lower() in _DISABLED:
         return ""
-    if PIPER_VOICE and Path(PIPER_VOICE).exists():
+    voice_path = configured_piper_voice()
+    if voice_path and Path(voice_path).is_file() and Path(voice_path + ".json").is_file():
         if find_spec("piper") is not None:
             return "piper"
     if find_spec("pyttsx3") is not None:
@@ -116,10 +122,11 @@ def synthesize(text: str, out_path: str | Path) -> Spoken:
             import wave
 
             from piper import PiperVoice
+            from piper.config import SynthesisConfig
 
-            voice = PiperVoice.load(PIPER_VOICE)
+            voice = PiperVoice.load(configured_piper_voice())
             with wave.open(str(out), "wb") as wav:
-                voice.synthesize_wav(words, wav)
+                voice.synthesize_wav(words, wav, SynthesisConfig(length_scale=1.1))
             if out.exists() and out.stat().st_size > 0:
                 return Spoken(ok=True, engine="piper", path=str(out))
             return Spoken(ok=False, error="TTS_WROTE_NOTHING", detail="piper produced an empty file")
@@ -140,10 +147,10 @@ def _sapi5(text: str, out: Path, note: str = "") -> Spoken:
         # SAPI voices sound less clipped at a measured conversational rate.
         # Voice selection is best-effort because installed names differ by OS.
         try:
-            engine.setProperty("rate", int(os.getenv("MONDAY_TTS_RATE", "172")))
+            engine.setProperty("rate", int(os.getenv("MONDAY_TTS_RATE", "154")))
             engine.setProperty("volume", float(os.getenv("MONDAY_TTS_VOLUME", "0.94")))
             voices = engine.getProperty("voices") or []
-            preferred = ("Aria", "Jenny", "Sonia", "Zira", "David")
+            preferred = ("David", "Guy", "Ryan", "Davis", "Andrew", "Brian", "Christopher")
             selected = next((voice for name in preferred for voice in voices
                              if name.lower() in str(getattr(voice, "name", "")).lower()), None)
             if selected is not None:

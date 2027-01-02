@@ -114,3 +114,19 @@ def test_runtime_only_loads_a_complete_local_model_once(tmp_path, monkeypatch):
     assert fake.WhisperModel.call_args.kwargs["local_files_only"]
     monkeypatch.setenv("MONDAY_STT", "vosk")
     assert whisper_stt.load() is None
+
+
+def test_english_prefers_the_more_accurate_model_and_falls_back_to_base(tmp_path, monkeypatch):
+    small = tmp_path / "small"
+    base = tmp_path / "base"
+    monkeypatch.setattr(whisper_stt, "DEFAULT", small)
+    monkeypatch.setattr(whisper_stt, "BASE", base)
+    monkeypatch.delenv("MONDAY_WHISPER_MODEL", raising=False)
+    for folder in (small, base):
+        folder.mkdir()
+        for name in whisper_stt.CHECKSUMS:
+            (folder / name).touch()
+
+    assert whisper_stt.model_path() == small
+    (small / "model.bin").unlink()
+    assert whisper_stt.model_path() == base
