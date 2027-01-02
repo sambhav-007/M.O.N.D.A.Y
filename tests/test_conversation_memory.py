@@ -25,6 +25,7 @@ import pytest
 
 from core.llm import LlmChoice
 from core.planner import MAX_CONTEXT_MESSAGES, MasterPlanner
+from core.sessions import Conversation
 
 
 @pytest.fixture(scope="module")
@@ -41,6 +42,10 @@ def _clean(planner):
     yield
     planner.pending_clarification = None
     planner.recent_turns.clear()
+
+
+def test_new_conversations_default_to_private_mode():
+    assert Conversation("privacy-default").private is True
 
 
 # ── The contacts table ───────────────────────────────────────────────────────

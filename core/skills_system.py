@@ -42,7 +42,7 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
     registry.register(Skill(
         name="analyze_screen",
         read_only=True,
-        description="Describe what is on screen (needs a Gemini key)",
+        description="Read visible screen text locally or analyze it with an opted-in vision model",
         patterns=[
             "[(what is|whats|what's)] on my screen",
             "[(what is|whats|what's)] [(on|in)] [the] screen",
@@ -75,6 +75,7 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="organize_folder",
+        requires_write_approval=True,
         description="Sort the files in a folder into subfolders by file type — it moves files, it does not delete them",
         patterns=[
             "(organize|organise|sort|tidy) {path}",
@@ -96,6 +97,7 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="create_desktop_folder",
+        requires_write_approval=True,
         description="Create a folder on the desktop",
         patterns=[
             "(create|make|add) [a] [new] (folder|directory) on [my] desktop",
@@ -131,6 +133,7 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="rename_folder",
+        requires_write_approval=True,
         description="Rename an existing folder",
         patterns=[
             "rename (that|the|this) folder to {name}",
@@ -235,7 +238,7 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
         if not entries:
             return AgentResult.ok(
                 "The action audit log is empty.",
-                evidence=SystemQuery(source="data/action_history.jsonl", detail="0 entries"),
+                evidence=SystemQuery(source="local audit history", detail="0 entries"),
                 data={"intent": "audit_log", "entries": [], "speech": "The audit log is empty."},
             ).as_dict()
         lines = [
@@ -247,7 +250,7 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
         return AgentResult.ok(
             "🔍 Recent actions (newest last):\n" + "\n".join(lines),
             evidence=SystemQuery(
-                source="data/action_history.jsonl", detail=f"{len(entries)} entries"
+                source="local audit history", detail=f"{len(entries)} entries"
             ),
             data={"intent": "audit_log", "entries": entries,
                   "speech": f"The last {len(entries)} actions are on screen."},
@@ -308,14 +311,17 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
     # ── Meetings ─────────────────────────────────────────────────────────────
     # Recording is available when sounddevice and a microphone are configured.
     # The agent reports missing capture support or device failures explicitly.
-    def start_recording(**_: Any) -> Dict[str, Any]:
-        return planner.audio_summarizer_agent.start_meeting_recording()
+    def start_recording(_command: str = "", **_: Any) -> Dict[str, Any]:
+        return planner.audio_summarizer_agent.start_meeting_recording(
+            keep_audio="keep audio" in _command.casefold())
 
     registry.register(Skill(
         name="start_meeting_recording",
-        description="Record a meeting using the configured microphone",
+        requires_write_approval=True,
+        llm_reachable=False,
+        description="Record a meeting using the microphone with participant consent",
         patterns=[
-            "(start|begin) (meeting|the meeting) recording",
+            "(start|begin) (meeting|the meeting) recording [and keep audio]",
             "(start|begin) recording [(the|this)] meeting",
             "record (the|this) meeting",
             "record meeting",
@@ -325,14 +331,16 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
         offline=True,
     ))
 
-    def stop_recording(**_: Any) -> Dict[str, Any]:
-        return planner.audio_summarizer_agent.stop_meeting_recording_and_summarize()
+    def stop_recording(_command: str = "", **_: Any) -> Dict[str, Any]:
+        return planner.audio_summarizer_agent.stop_meeting_recording_and_summarize(
+            discard="discard" in _command.casefold().split())
 
     registry.register(Skill(
         name="stop_meeting_recording",
+        llm_reachable=False,
         description="Stop microphone recording and summarise its transcript",
         patterns=[
-            "(stop|end|finish) (meeting|the meeting) recording",
+            "(stop|end|finish|discard) (meeting|the meeting) recording",
             "(stop|end|finish) recording [(the|this)] meeting",
             "(summarize|summarise) (the|this|my) meeting",
             "meeting notes",
@@ -375,6 +383,7 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="convert_csv_to_json",
+        requires_write_approval=True,
         description="Convert a CSV file to JSON",
         patterns=[
             "convert {path} to json",
@@ -387,29 +396,82 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
     ))
 
     # ── Smart home ───────────────────────────────────────────────────────────
-    # Routed on purpose, and it answers that it cannot. Deleting the route would
-    # send "turn on the living room light" to the generic fallback, which says
-    # "I'm not sure how to do that yet" — true, but it does not say *why*, and
-    # "Pillar 5: IoT & Smart Home Automation" is listed in the PRD. The honest
-    # version names the missing piece: there is no hub to talk to.
-    def smart_light(device: str = "", state: str = "", **_: Any) -> Dict[str, Any]:
-        return planner.tool_registry.execute_tool(
-            "toggle_smart_light",
-            device_name=(device.strip() or "the light"),
-            state=(state.strip().lower() or "on"),
+    # Home Assistant is opt-in and performs an external device change, so ask
+    # before dispatch. Device domains and service names are allowlisted in the
+    # client; arbitrary service calls cannot be formed from model output.
+    def smart_home(device: str = "", _command: str = "", **_: Any) -> Dict[str, Any]:
+        from core.intent_patterns import strip_civilities
+        command = " ".join(strip_civilities(_command).casefold().split()).rstrip(".!?")
+        action_match = re.search(r"^(?:(?:turn|switch) )?(on|off|open|close|stop|lock|unlock)\b| (on|off)$", command)
+        action = (action_match[1] or action_match[2]) if action_match else ""
+        kind_match = re.search(
+            r"\b(light|lights|lamp|switch|plug|fan|media player|speaker|cover|blind|blinds|curtain|curtains|garage door|lock|door)(?: on| off)?$",
+            command,
         )
+        kind = kind_match[1] if kind_match else ""
+        domain = {
+            "light": "light", "lights": "light", "lamp": "light",
+            "switch": "switch", "plug": "switch", "fan": "fan",
+            "media player": "media_player", "speaker": "media_player",
+            "cover": "cover", "blind": "cover", "blinds": "cover",
+            "curtain": "cover", "curtains": "cover", "garage door": "cover",
+            "lock": "lock", "door": "lock",
+        }.get(kind)
+        if not domain:
+            return AgentResult.failed("That Home Assistant device type is not supported.", error="UNSUPPORTED_DEVICE").as_dict()
+        if action in {"on", "off"}:
+            service = "turn_" + action
+        elif domain == "cover":
+            service = action + "_cover"
+        else:
+            service = action
+        return planner.tool_registry.execute_tool(
+            "control_home_assistant",
+            domain=domain,
+            device_name=device.strip(),
+            service=service,
+        )
+
+    def smart_light(device: str = "", _command: str = "", **_: Any) -> Dict[str, Any]:
+        # A model may propose this legacy skill, but it cannot supply the action
+        # or substitute its own device name. Re-parse the original user request.
+        from core.intent_patterns import strip_civilities
+
+        command = " ".join(strip_civilities(_command).casefold().split()).rstrip(".!?")
+        request = registry.match_pattern(command)
+        if not request or request.intent != "toggle_smart_light":
+            return AgentResult.failed("Name the device and say turn on or turn off.", error="NEEDS_INPUT").as_dict()
+        captured = request.slots.get("device", "").strip()
+        if captured in {"", "the", "my", "all"} or captured.casefold() != device.strip().casefold():
+            return AgentResult.failed("Please name one light or switch.", error="NEEDS_INPUT").as_dict()
+        return smart_home(captured, command)
 
     registry.register(Skill(
         name="toggle_smart_light",
-        description="Switch a smart light, lamp, plug or socket on or off (not implemented — says why)",
+        description="Switch a named Home Assistant light, plug or switch on or off",
+        required=("device",),
+        requires_write_approval=True,
         patterns=[
-            "turn (on|off) [(the|my)] {device} (light|lights|lamp|plug)",
-            "turn [(the|my)] {device} (light|lights|lamp|plug) (on|off)",
-            "turn (on|off) [(the|my)] (light|lights|lamp|plug)",
-            "turn [(the|my)] (light|lights|lamp|plug) (on|off)",
-            "(switch|toggle) [(the|my)] (light|lights|lamp|plug) (on|off)",
+            "(turn|switch) (on|off) [(the|my)] {device} (light|lights|lamp|switch|plug)",
+            "(turn|switch|toggle) [(the|my)] {device} (light|lights|lamp|switch|plug) (on|off)",
         ],
-        handler=smart_light,
+        handler=smart_light, tier=1, offline=True,
+    ))
+
+    registry.register(Skill(
+        name="control_home_assistant_device",
+        llm_reachable=False,
+        required=("device",),
+        requires_write_approval=True,
+        description="Control an allowlisted Home Assistant device after confirmation",
+        patterns=[
+            "(turn|switch) (on|off) [(the|my)] {device} (fan|media player|speaker)",
+            "turn [(the|my)] {device} (fan|media player|speaker) (on|off)",
+            "(switch|toggle) [(the|my)] {device} (fan|media player|speaker) (on|off)",
+            "(open|close|stop) [(the|my)] {device} (cover|blind|blinds|curtain|curtains|garage door)",
+            "(lock|unlock) [(the|my)] {device} (lock|door)",
+        ],
+        handler=smart_home,
         tier=1,
         offline=True,
     ))
@@ -437,6 +499,7 @@ def register_system_skills(registry: SkillRegistry, planner: Any) -> None:
 
     registry.register(Skill(
         name="schedule_event",
+        requires_write_approval=True,
         description="Add a new event, meeting or reminder to the local calendar at a given time",
         patterns=[
             "(schedule|add|create|book) [(a|an)] [(meeting|event|appointment)] {title} (at|on|for) {when}",

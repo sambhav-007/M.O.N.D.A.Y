@@ -144,6 +144,7 @@ def test_note_keys_are_distinct_from_turn_keys():
 def planner():
     p = MasterPlanner()
     p.enable_voice = False
+    p.conversation.private = False
     p.router.llm = None
     return p
 

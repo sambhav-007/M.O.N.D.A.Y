@@ -41,10 +41,34 @@ made against a rate-limited or error response will happily pin that behaviour in
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 
 import pytest
+
+# Unit tests must not load developer secrets or settings from a project .env.
+os.environ["PYTHON_DOTENV_DISABLED"] = "true"
+
+
+@pytest.fixture(autouse=True)
+def _approve_writes_for_handler_tests(request, monkeypatch):
+    """Keep legacy handler tests focused; approval behavior has dedicated tests."""
+    if request.node.get_closest_marker("no_write_autoconfirm"):
+        return
+    from core.planner import MasterPlanner
+
+    original = MasterPlanner._request_write_permission
+
+    def approve(planner, command, action_name, **kwargs):
+        original(planner, command, action_name, **kwargs)
+        pending = planner.pending_clarification
+        if pending is None:
+            return {"success": False, "error": "WRITE_APPROVAL_NOT_ARMED"}
+        return planner._resolve_write_permission(pending, "yes")["execution_result"]
+
+    monkeypatch.setattr(MasterPlanner, "_request_write_permission", approve)
+
 
 # ── Scrubbing ────────────────────────────────────────────────────────────────
 # A cassette is a committed file, so whatever a response contained is published.
@@ -148,7 +172,7 @@ def no_browser_tabs(monkeypatch):
     `CommunicationAgent.draft_email` calls `webbrowser.open(gmail_url)` for every
     draft it writes — "also launch browser tab for visual inspection". A dozen
     tests compose email (`test_email_and_whatsapp_ux.py` alone drafts seven
-    times, and `DEMO.md`'s Act 5 drafts once more), so a full run opened a stack
+    times, and `docs/DEMO.md`'s Act 5 drafts once more), so a full run opened a stack
     of Gmail compose tabs. `open_whatsapp_chat` and `open_app_or_website` are
     the same shape.
 
@@ -310,7 +334,7 @@ def _stage_three_is_off_unless_asked_for(request, monkeypatch):
     address. So on a machine where a model happens to be running, stage 3 would
     join the routing cascade during the test run, and a suite that passes on one
     developer's laptop would fail on another's for a reason unrelated to any
-    change. Concretely: `xyzzyspoon12345` is in `DEMO.md`'s honest-failure act
+    change. Concretely: `xyzzyspoon12345` is in `docs/DEMO.md`'s honest-failure act
     and must fail; a language model will answer it cheerfully.
 
     That would undo the property Phase 1 was fought for — *a red suite means a
@@ -336,7 +360,7 @@ def _isolate_memory_db(tmp_path_factory):
 
     `MasterPlanner.process_command` calls `auto_store_conversation_turn` on every
     command, so each test that issues one wrote a permanent row into
-    `data/memory.db` — the user's real assistant memory. handoff.md warns about
+    the user's local application data database — handoff.md warns about
     this ("Tests must not write to data/memories.db… manual testing left fake
     relatives in it more than once"), but the warning only ever covered the
     contact-saving tests, which stub `remember`/`recall`. Every other test wrote
@@ -373,7 +397,7 @@ def _isolate_audit_log(tmp_path_factory):
     O(file) per call, so the cost grows with the log — and the log only ever
     grows.
 
-    Measured on 2026-08-10: `data/action_history.json` had reached **19,837
+    Measured on 2026-08-10: the local audit log had reached **19,837
     entries / 6.5 MB**, and the suite took **209s**. The same suite against the
     committed 87 KB log took **38.7s**. Nothing in the code under test had
     regressed; the audit log had simply grown, and every run made it worse.

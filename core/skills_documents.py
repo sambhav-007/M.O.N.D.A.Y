@@ -35,43 +35,147 @@ report says X" and "the most relevant passage is X" are different claims.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Dict, List
 
-from core.contracts import AgentResult, FileCollectionRead, FileRead
+from core.contracts import AgentResult, FileCollectionRead, FileRead, SystemQuery
+from core import skills_desktop as desktop
 from core.skills import Skill, SkillRegistry
 
 #: Extensions `DocumentAgent.read_document_text` can actually read. A folder
 #: search that opened .exe files would waste its budget on binary noise.
 _READABLE = {".txt", ".md", ".pdf", ".csv", ".json", ".log", ".rst", ".docx"}
 
-#: How many files a folder-wide search will read. Retrieval over a whole Documents
-#: tree is a different product; this is "the folder you meant".
-MAX_DOCUMENTS = 40
-
-
-def readable_documents(folder: Path, limit: int = MAX_DOCUMENTS) -> List[Path]:
-    """The readable files directly inside a folder, oldest API first."""
-    try:
-        entries = sorted(folder.iterdir())
-    except (OSError, PermissionError):
-        return []
+def readable_documents(folder: Path) -> List[Path]:
+    """Find every supported document below one selected folder, without following links."""
     found = []
-    for entry in entries:
-        try:
-            if entry.is_file() and entry.suffix.lower() in _READABLE:
+    if desktop.is_link(folder):
+        return found
+
+    def raise_walk_error(error: OSError) -> None:
+        raise error
+
+    for current, directories, filenames in os.walk(
+        folder, followlinks=False, onerror=raise_walk_error
+    ):
+        current_path = Path(current)
+        directories[:] = sorted(
+            name for name in directories
+            if not name.startswith(".") and not desktop.is_link(current_path / name)
+        )
+        for name in sorted(filenames):
+            entry = current_path / name
+            if name.startswith(".") or desktop.is_link(entry) or entry.suffix.lower() not in _READABLE:
+                continue
+            if entry.is_file():
                 found.append(entry)
-        except OSError:
-            continue
-        if len(found) >= limit:
-            break
     return found
+
+
+def _contains(path, phrase, agent):
+    """Stream text with overlap. Only structured formats require a parser."""
+    from core.providers import cancelled
+    if path.suffix.lower() in {".docx", ".pdf"}:
+        ok, text, _ = agent.read_document_text(path)
+        if not ok:
+            raise OSError("Document extraction failed")
+        return phrase in text.casefold()
+    with path.open("r", encoding="utf-8", errors="replace") as stream:
+        overlap = ""
+        while not cancelled() and (chunk := stream.read(65536)):
+            text = overlap + chunk.casefold()
+            if phrase in text:
+                return True
+            overlap = text[1-len(phrase):] if len(phrase) > 1 else ""
+    return False
+
+
+def search_drive_contents(agent, question):
+    """Explicit, cancellable local search. Retain only matching paths for display."""
+    from core.providers import cancelled
+
+    phrase = question.strip().strip("\"'").strip().casefold()
+    if not phrase:
+        return AgentResult.failed("Which text should I find?", error="NEEDS_INPUT").as_dict()
+    try:
+        roots = desktop._search_roots()
+    except OSError:
+        return AgentResult.failed("Unable to enumerate local drives.", error="DRIVES_UNAVAILABLE").as_dict()
+    count = errors = matches = 0
+    paths = []
+
+    def unreadable(_):
+        nonlocal errors
+        errors += 1
+
+    def permitted(path):
+        name = path.name.casefold()
+        if name.startswith(".") or name in desktop._SKIP_DIRS_CASEFOLD:
+            return False
+        try:
+            return not desktop.is_link(path)
+        except OSError as exc:
+            unreadable(exc)
+            return False
+
+    for root in roots:
+        if cancelled():
+            break
+        if not permitted(root):
+            continue
+        for current, dirs, files in os.walk(root, onerror=unreadable, followlinks=False):
+            if cancelled():
+                break
+            directory = Path(current)
+            # Overlapping user folders are walked independently exactly once.
+            dirs[:] = [d for d in dirs if directory / d not in roots and permitted(directory / d)]
+            for name in files:
+                if cancelled():
+                    break
+                path = directory / name
+                if (path.suffix.casefold() not in _READABLE or name.casefold() in desktop._SKIP_FILE_NAMES
+                        or any(marker in name.casefold() for marker in desktop._SENSITIVE_FILE_MARKERS)
+                        or not permitted(path)):
+                    continue
+                try:
+                    if not path.is_file():
+                        continue
+                    found = _contains(path, phrase, agent)
+                except OSError as exc:
+                    unreadable(exc)
+                    continue
+                count += 1
+                if found:
+                    matches += 1
+                    if len(paths) < 50:
+                        paths.append(str(path))
+
+    data = dict(documents_read=count, inaccessible=errors, matches=matches, paths=paths)
+    if cancelled():
+        return AgentResult.failed(f"Stopped after {count} documents.", error="CANCELLED", data=data).as_dict()
+    message = f"{matches} matches in {count} documents. {errors} entries could not be read."
+    if matches > len(paths):
+        message += f" Showing the first {len(paths)} paths."
+    if not count and errors:
+        return AgentResult.failed(message, error="NO_READABLE_DOCUMENTS", data=data).as_dict()
+    return AgentResult.ok("\n".join([message, *paths]), data=data, evidence=SystemQuery(
+        source="Local document content search", detail=f"{count} readable documents")).as_dict()
 
 
 def register_document_skills(registry: SkillRegistry, planner: Any) -> None:
     """Registers document question-answering and folder-wide retrieval."""
 
     agent = planner.document_agent
+
+    registry.register(Skill(
+        name="search_drive_contents",
+        description="read supported documents in user folders and on local fixed drives for a text match",
+        patterns=["search all drives for {question}", "search my computer for text {question}"],
+        required=("question",), tier=1, offline=True, llm_reachable=False,
+        read_only=True, requires_write_approval=True,
+        handler=lambda question="", **_: search_drive_contents(agent, question),
+    ))
 
     #: Filled in below, once `search_documents` exists. `ask_document` is
     #: defined first and needs to hand a directory over to it — a pattern cannot
@@ -144,7 +248,14 @@ def register_document_skills(registry: SkillRegistry, planner: Any) -> None:
                 data={"folder": str(directory)},
             ).as_dict()
 
-        documents = readable_documents(directory)
+        try:
+            documents = readable_documents(directory)
+        except OSError as exc:
+            return AgentResult.failed(
+                f"I couldn't finish reading the selected folder: {exc}",
+                error="DOCUMENT_SCAN_FAILED",
+                data={"folder": str(directory)},
+            ).as_dict()
         if not documents:
             return AgentResult.failed(
                 f"No readable documents in {directory} — I look for "
@@ -164,7 +275,7 @@ def register_document_skills(registry: SkillRegistry, planner: Any) -> None:
 
         lines = []
         for passage in passages[:3]:
-            source = passage.get("source") or passage.get("document") or "?"
+            source = passage.get("path") or passage.get("source") or passage.get("document") or "?"
             excerpt = str(passage.get("excerpt", ""))[:220].replace("\n", " ")
             lines.append(f"  • {source}: …{excerpt}…")
 
@@ -182,7 +293,7 @@ def register_document_skills(registry: SkillRegistry, planner: Any) -> None:
                 "folder": str(directory),
                 "documents_read": len(documents),
                 "passages": len(passages), "sources": passages,
-                "paths": list(dict.fromkeys(str(directory / p["document"]) for p in passages)),
+                "paths": list(dict.fromkeys(p.get("path") or str(directory / p["document"]) for p in passages)),
                 "speech": f"{len(passages)} passages across {len(documents)} documents.",
             },
         ).as_dict()
@@ -192,7 +303,7 @@ def register_document_skills(registry: SkillRegistry, planner: Any) -> None:
     registry.register(Skill(
         name="search_documents",
         read_only=True,
-        description="Search across the documents in a folder and quote the passages that match",
+        description="Search every readable document under a selected folder and quote matching passages",
         patterns=[
             "search my documents for {question}",
             "search [(the|my)] (documents|notes|files) for {question}",

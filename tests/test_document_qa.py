@@ -146,6 +146,19 @@ def test_unreadable_file_types_are_skipped(library):
     assert sorted(p.name for p in found) == ["notes.md", "shopping.txt"]
 
 
+def test_folder_search_recurses_but_skips_hidden_subtrees(tmp_path):
+    nested = tmp_path / "projects" / "notes"
+    hidden = tmp_path / ".private"
+    nested.mkdir(parents=True)
+    hidden.mkdir()
+    (nested / "meeting.md").write_text("The deadline is Friday.", encoding="utf-8")
+    (hidden / "secret.md").write_text("Hidden note.", encoding="utf-8")
+
+    found = documents.readable_documents(tmp_path)
+
+    assert found == [nested / "meeting.md"]
+
+
 def test_a_folder_with_nothing_readable_says_so(planner, tmp_path):
     (tmp_path / "image.png").write_bytes(b"\x89PNG")
     result = _run(planner, f"search {tmp_path} for anything")
@@ -166,9 +179,13 @@ def test_a_path_that_does_not_exist_says_so(planner, tmp_path):
     assert "nope" in result["message"]
 
 
-def test_the_document_count_is_capped(library, monkeypatch):
-    monkeypatch.setattr(documents, "MAX_DOCUMENTS", 1)
-    assert len(documents.readable_documents(library, limit=1)) == 1
+def test_folder_search_has_no_document_count_cap(tmp_path):
+    for index in range(55):
+        (tmp_path / f"note-{index:02}.txt").write_text(
+            f"Document {index} mentions a distinct deadline.", encoding="utf-8"
+        )
+
+    assert len(documents.readable_documents(tmp_path)) == 55
 
 
 # ── The guard against a second orphaned capability ───────────────────────────

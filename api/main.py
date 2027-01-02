@@ -45,13 +45,15 @@ import threading
 import time
 
 import secrets
+from hashlib import sha256
 from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from core.planner import MasterPlanner
+from core.config import STAGING_DIR
 from core.security import get_action_history
 from ml.intent_classifier import predict_intent
 from api.audio_stream import PcmVad, pcm_duration_seconds
@@ -82,8 +84,12 @@ async def lifespan(app: FastAPI):
         print(f"  ⚠ Master Planner initialization warning: {e}")
 
     print("✓ M.O.N.D.A.Y. Engine API ready.\n")
-    yield
-    print("M.O.N.D.A.Y. API shutting down.")
+    try:
+        yield
+    finally:
+        if _PLANNER is not None:
+            _PLANNER.audio_summarizer_agent.shutdown()
+        print("M.O.N.D.A.Y. API shutting down.")
 
 
 # ── FastAPI App ────────────────────────────────────────────────────────────────
@@ -115,9 +121,16 @@ app.include_router(ml_component_router)
 # ── Request Schemas ────────────────────────────────────────────────────────────
 def _require_local(request):
     local = {"127.0.0.1", "::1", "localhost"}
-    if request.client and request.client.host != "testclient":
-        if request.client.host not in local or request.url.hostname not in local:
-            raise HTTPException(403, "Desktop commands require a loopback connection.")
+    peer = request.client.host if request.client else None
+    try:
+        host = request.url.hostname
+    except ValueError:
+        raise HTTPException(403, "Invalid host.") from None
+    # The in-process Starlette transport identifies itself with a non-IP peer.
+    if not ((peer in local and host in local) or (peer == "testclient" and host in local | {"testserver"})):
+        raise HTTPException(403, "Desktop commands require a loopback connection.")
+    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+        raise HTTPException(403, "Use the local MONDAY console.")
     origin = request.headers.get("origin")
     if not origin:
         return
@@ -137,10 +150,56 @@ def _require_local(request):
 def _session(request: Request, response: Response):
     _require_local(request)
     session = request.cookies.get("monday_session")
-    if not session or len(session) != 64:
+    if not session or len(session) != 64 or any(c not in "0123456789abcdef" for c in session):
         session = secrets.token_hex(32)
         response.set_cookie("monday_session", session, httponly=True, samesite="strict")
     return session
+
+
+@app.middleware("http")
+async def loopback_only_api(request: Request, call_next):
+    """Apply the same loopback and browser-Origin check to every HTTP route.
+
+    Older worker routes relied on the launcher's usual 127.0.0.1 bind. That
+    assumption stops being true when API_HOST is changed, so enforce the local
+    desktop boundary at the app instead of only on the conversational routes.
+    """
+    try:
+        _require_local(request)
+    except HTTPException as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    return await call_next(request)
+
+
+_write_lock = threading.Lock()
+_pending_writes: dict[str, tuple[float, str, bytes]] = {}
+
+
+def _confirm_write(request: Request, response: Response, action: str, payload: BaseModel | None = None):
+    """Challenge and consume a single session-, endpoint- and payload-specific confirmation."""
+    session = _session(request, response)
+    body = payload.model_dump(mode="json") if payload is not None else {}
+    digest = sha256(json.dumps([request.method, request.url.path, body], sort_keys=True).encode()).digest()
+    ticket = request.headers.get("X-Monday-Approval")
+    now = time.monotonic()
+    with _write_lock:
+        for key, (expires, _, _) in list(_pending_writes.items()):
+            if expires <= now:
+                del _pending_writes[key]
+        if ticket is not None:
+            pending = _pending_writes.get(ticket)
+            if pending is None or pending[1:] != (session, digest):
+                raise HTTPException(409, "Confirmation expired, already used or for a different request.")
+            del _pending_writes[ticket]
+            return None
+        if len(_pending_writes) >= 512:
+            raise HTTPException(429, "Too many pending confirmations.")
+        ticket = secrets.token_hex(24)
+        _pending_writes[ticket] = (now + 120, session, digest)
+    response.status_code = 202
+    response.headers["Cache-Control"] = "no-store"
+    return {"success": False, "awaiting_write_approval": True, "action": action, "approval_id": ticket,
+            "message": "Review this action. To approve, repeat the same request with X-Monday-Approval within 120 seconds."}
 
 
 class ExecuteRequest(BaseModel):
@@ -161,7 +220,7 @@ class ExecuteRequest(BaseModel):
 
 
 class OrganizeRequest(BaseModel):
-    directory: str = Field(default=".", example=".", description="Target folder path to organize by file extension")
+    directory: str = Field(..., min_length=1, description="Target folder path to organize by file extension")
 
 
 class SummarizeRequest(BaseModel):
@@ -606,7 +665,7 @@ async def realtime_duplex(websocket: WebSocket) -> None:
             elif kind == "speak":
                 from voice import tts
                 from pathlib import Path
-                output = Path("data/staging/duplex_speech.wav")
+                output = STAGING_DIR / "duplex_speech.wav"
                 spoken = tts.synthesize(str(payload.get("text", "")), output)
                 if not spoken.ok:
                     await websocket.send_json({"event": "tts_error", "error": spoken.error, "detail": spoken.detail})
@@ -663,17 +722,29 @@ def classify_intent(req: ClassifyRequest) -> Dict[str, Any]:
     }
 
 
-@app.post("/agent/computer/organize", tags=["Computer Agent"])
-def organize_folder(req: OrganizeRequest) -> Dict[str, Any]:
+_WRITE_RESPONSES = {
+    202: {"description": "Review action and repeat identical request with X-Monday-Approval and session cookie within 120s."},
+    409: {"description": "Approval already used, expired, or does not match this session and request."},
+}
+
+
+@app.post("/agent/computer/organize", responses=_WRITE_RESPONSES, tags=["Computer Agent"])
+def organize_folder(req: OrganizeRequest, request: Request, response: Response) -> Dict[str, Any]:
     """Organizes files in target folder by file extension into subfolders."""
+    if not req.directory.strip() or req.directory.strip() in {".", ".."}:
+        raise HTTPException(422, "Choose an explicit folder.")
+    if challenge := _confirm_write(request, response, "organize files", req):
+        return challenge
     if _PLANNER is None:
         raise HTTPException(503, "Planner offline.")
     return _PLANNER.computer_agent.organize_directory(req.directory)
 
 
-@app.post("/agent/computer/screenshot", tags=["Computer Agent"])
-def capture_screenshot() -> Dict[str, Any]:
+@app.post("/agent/computer/screenshot", responses=_WRITE_RESPONSES, tags=["Computer Agent"])
+def capture_screenshot(request: Request, response: Response) -> Dict[str, Any]:
     """Captures desktop screen to staging directory."""
+    if challenge := _confirm_write(request, response, "save a screenshot"):
+        return challenge
     if _PLANNER is None:
         raise HTTPException(503, "Planner offline.")
     return _PLANNER.computer_agent.take_screenshot()
@@ -703,9 +774,11 @@ def web_search(req: SearchRequest) -> Dict[str, Any]:
     return _PLANNER.browser_agent.web_search(req.query)
 
 
-@app.post("/agent/memory/remember", tags=["Memory Agent"])
-def store_memory(req: RememberRequest) -> Dict[str, Any]:
+@app.post("/agent/memory/remember", responses=_WRITE_RESPONSES, tags=["Memory Agent"])
+def store_memory(req: RememberRequest, request: Request, response: Response) -> Dict[str, Any]:
     """Stores fact into persistent SQLite memory matrix."""
+    if challenge := _confirm_write(request, response, "save a memory", req):
+        return challenge
     if _PLANNER is None:
         raise HTTPException(503, "Planner offline.")
     return _PLANNER.memory_agent.remember(req.key, req.value, req.topic)
@@ -723,9 +796,11 @@ class TrainVoiceRequest(BaseModel):
     reference_audio_path: Optional[str] = Field(default=None, example="ui/mondayvoice.mp3", description="Path to reference audio file")
 
 
-@app.post("/agent/voice/train", tags=["Voice Agent"])
-async def voice_train(req: TrainVoiceRequest) -> Dict[str, Any]:
-    """Trains or retrains the voice synthesis model using a reference audio sample."""
+@app.post("/agent/voice/train", responses=_WRITE_RESPONSES, tags=["Voice Agent"])
+async def voice_train(req: TrainVoiceRequest, request: Request, response: Response) -> Dict[str, Any]:
+    """Update speech profile settings after review. This does not clone a voice."""
+    if challenge := _confirm_write(request, response, "update speech profile settings", req):
+        return challenge
     if _PLANNER is None:
         raise HTTPException(503, "Planner offline.")
     return _PLANNER.voice_agent.train_voice(req.reference_audio_path)
@@ -735,9 +810,11 @@ class ToggleVoiceRequest(BaseModel):
     enabled: bool = Field(default=True, description="Set True to enable voice output, False to disable")
 
 
-@app.post("/agent/voice/toggle", tags=["Voice Agent"])
-async def voice_toggle(req: ToggleVoiceRequest) -> Dict[str, Any]:
+@app.post("/agent/voice/toggle", responses=_WRITE_RESPONSES, tags=["Voice Agent"])
+async def voice_toggle(req: ToggleVoiceRequest, request: Request, response: Response) -> Dict[str, Any]:
     """Toggles voice synthesis output on or off at runtime."""
+    if challenge := _confirm_write(request, response, "change speech output", req):
+        return challenge
     if _PLANNER is None:
         raise HTTPException(503, "Planner offline.")
     _PLANNER.enable_voice = req.enabled
@@ -745,12 +822,47 @@ async def voice_toggle(req: ToggleVoiceRequest) -> Dict[str, Any]:
     return {"success": True, "enable_voice": res, "message": f"Voice synthesis output {'enabled' if res else 'disabled'}."}
 
 
-@app.post("/agent/voice/speak", tags=["Voice Agent"])
-async def voice_speak(req: SpeakRequest) -> Dict[str, Any]:
-    """Synthesizes text, words, or alphabets into spoken speech output using trained voice model."""
+@app.post("/agent/voice/speak", responses=_WRITE_RESPONSES, tags=["Voice Agent"])
+async def voice_speak(req: SpeakRequest, request: Request, response: Response) -> Dict[str, Any]:
+    """Play local speech after review."""
+    if challenge := _confirm_write(request, response, "speak text aloud", req):
+        return challenge
     if _PLANNER is None:
         raise HTTPException(503, "Planner offline.")
     return _PLANNER.voice_agent.speak(req.text)
+
+
+@app.get("/agent/voice/engine", tags=["Voice Agent"])
+def voice_engine(request: Request) -> Dict[str, str]:
+    """Report the local speech engine available to the desktop UI."""
+    _require_local(request)
+    from voice import tts
+
+    return {"engine": tts.available_engine()}
+
+
+@app.post("/agent/voice/audio", tags=["Voice Agent"])
+def voice_audio(req: SpeakRequest, request: Request) -> StreamingResponse:
+    """Synthesize local neural speech and stream it to the desktop UI."""
+    _require_local(request)
+    from voice import tts
+
+    if tts.available_engine() != "piper":
+        raise HTTPException(503, "Local neural speech is unavailable.")
+
+    output = STAGING_DIR / f"ui-speech-{secrets.token_urlsafe(16)}.wav"
+    spoken = tts.synthesize(req.text, output)
+    if not spoken.ok:
+        output.unlink(missing_ok=True)
+        raise HTTPException(503, spoken.detail or spoken.error)
+
+    def chunks():
+        try:
+            yield from tts.iter_pcm_chunks(output)
+        finally:
+            output.unlink(missing_ok=True)
+
+    return StreamingResponse(chunks(), media_type="audio/wav")
 
 
 @app.get("/agent/voice/devices", tags=["Voice Agent"])
@@ -813,10 +925,17 @@ async def self_model() -> Dict[str, Any]:
 
 
 @app.get("/agent/capabilities", tags=["Operational Introspection"])
-async def capabilities() -> Dict[str, Any]:
-    """Report installed/configured runtime features without probing the network."""
+def capabilities(probe: bool = False) -> Dict[str, Any]:
+    """Report runtime features. Opt into read-only Home Assistant and local Ollama checks with probe=true."""
     from core.capabilities import runtime_capabilities
-    return runtime_capabilities()
+    return runtime_capabilities(get_planner().router.registry, probe=probe)
+
+
+@app.get("/status", tags=["Operational Introspection"])
+def status_page():
+    """Human-readable inventory backed by the active skill registry."""
+    from fastapi.responses import FileResponse
+    return FileResponse(str(_UI_DIR / "status.html"), headers={"Cache-Control": "no-store"})
 
 
 @app.post("/agent/self-model/verify", tags=["Operational Introspection"])

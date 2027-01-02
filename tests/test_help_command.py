@@ -41,7 +41,9 @@ def _clear_state(planner):
 @pytest.mark.parametrize(
     "cmd",
     ["/help", "/?", "help", "help me", "?", "commands", "capabilities",
-     "features", "what can you do", "menu", "HELP", "  /help  ", "help."],
+     "features", "what can you do", "hey what can you do",
+     "hey, what can you do?", "hello what can you do", "menu", "HELP",
+     "  /help  ", "help."],
 )
 def test_help_triggers(cmd):
     assert is_help_request(cmd) is True
@@ -56,6 +58,7 @@ def test_help_triggers(cmd):
         "search for helper libraries",
         "features of python 3.13",
         "remember that help is at extension 4",
+        "hey help me summarize sample.pdf",
         "",
     ],
 )
@@ -125,7 +128,9 @@ def test_help_names_the_voice_settings_that_exist():
     text = build_help_text()
     assert "MONDAY_PIPER_VOICE" in text
     assert "MONDAY_TTS=off" in text
-    assert tts.PIPER_VOICE == os.environ.get("MONDAY_PIPER_VOICE", "")
+    assert tts.configured_piper_voice() == os.environ.get("MONDAY_PIPER_VOICE", "") or (
+        str(tts._DEFAULT_PIPER_VOICE) if tts._DEFAULT_PIPER_VOICE.is_file() else ""
+    )
     assert "off" in tts._DISABLED
 
 

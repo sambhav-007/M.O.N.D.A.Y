@@ -39,6 +39,14 @@ class TestAPIServer(unittest.TestCase):
         response = client.post("/agent/execute", json=payload)
         self.assertEqual(response.status_code, 200)
 
+    def test_direct_write_endpoint_rejects_cross_origin_request(self):
+        response = client.post(
+            "/agent/computer/organize",
+            json={"directory": "C:\\should-not-be-touched"},
+            headers={"Origin": "https://attacker.example"},
+        )
+        self.assertEqual(response.status_code, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

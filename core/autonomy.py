@@ -1,14 +1,7 @@
-"""
-M.O.N.D.A.Y. — Proactive Background Autonomy Daemon
-==================================================
-Monitors host environment (Downloads/Desktop folders),
-automatically extracts invoice totals, renames by date,
-and generates proactive system notifications.
-"""
+"""Read-only, bounded background observations for M.O.N.D.A.Y."""
 
 from __future__ import annotations
 
-import os
 import time
 import threading
 from pathlib import Path
@@ -43,47 +36,40 @@ class AutonomyDaemon:
         self._stop_event.set()
 
     def scan_and_organize_downloads(self) -> Dict[str, Any]:
-        """
-        Scans Downloads folder for PDF invoices, extracts totals,
-        organizes files by timestamp/type, and logs a summary notification.
-        """
+        """List invoice-like PDF metadata without opening or moving files."""
         downloads = Path.home() / "Downloads"
-        accounting_dir = Path.home() / "Documents" / "Accounting"
-        accounting_dir.mkdir(parents=True, exist_ok=True)
-
-        processed_count = 0
-        total_spent = 0.0
-
-        if downloads.exists():
-            for f in downloads.glob("*.pdf"):
-                if "invoice" in f.name.lower() or "receipt" in f.name.lower():
-                    dest = accounting_dir / f.name
-                    try:
-                        os.rename(f, dest)
-                        processed_count += 1
-                        # Extract real total from PDF text if readable
+        candidates: List[Dict[str, Any]] = []
+        if downloads.is_dir():
+            try:
+                for path in downloads.iterdir():
+                    if (path.is_file() and not path.is_symlink()
+                            and path.suffix.lower() == ".pdf"
+                            and any(word in path.name.casefold() for word in ("invoice", "receipt"))):
                         try:
-                            import pypdf
-                            reader = pypdf.PdfReader(str(dest))
-                            text = " ".join([page.extract_text() or "" for page in reader.pages])
-                            import re
-                            amounts = re.findall(r'\$\s*(\d+(?:\.\d{2})?)', text)
-                            if amounts:
-                                total_spent += float(amounts[0])
-                        except Exception:
-                            pass
-                    except Exception:
-                        pass
+                            candidates.append({"name": path.name, "size": path.stat().st_size})
+                        except OSError:
+                            continue
+            except OSError as exc:
+                message = f"I couldn't inspect Downloads: {exc}"
+                log_action("proactive_autonomy_scan", "Downloads", 1, "failure", self.name,
+                           {"error": str(exc)})
+                return {"processed": 0, "candidates": 0, "message": message, "error": str(exc)}
 
-        notif_msg = f"I filed your recent invoices into Accounting. Processed {processed_count} files."
+        count = len(candidates)
+        notif_msg = (
+            f"I found {count} invoice or receipt PDF(s) in Downloads. "
+            "I did not open or move any files."
+        )
         notif = {
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "processed": processed_count,
-            "total_spent": total_spent,
+            "processed": 0,
+            "candidates": count,
+            "files": candidates,
             "message": notif_msg,
         }
         self.notifications.append(notif)
-        log_action("proactive_autonomy_scan", "Downloads", 1, "success", self.name, notif)
+        log_action("proactive_autonomy_scan", "Downloads", 1, "observed", self.name,
+                   {"candidates": count})
         return notif
 
     def _run_daemon(self) -> None:
@@ -91,8 +77,9 @@ class AutonomyDaemon:
         while self.running:
             try:
                 self.scan_and_organize_downloads()
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as exc:
+                log_action("proactive_autonomy_scan", "Downloads", 1, "failure", self.name,
+                           {"error": str(exc)})
             self._stop_event.wait(self.check_interval)
 
     def recent_notifications(self, limit: int = 20) -> List[Dict[str, Any]]:

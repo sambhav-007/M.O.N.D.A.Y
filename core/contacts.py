@@ -69,6 +69,10 @@ class ContactMixin:
                 ),
             })
 
+        if clarification.get("send_now"):
+            self.pending_clarification = None
+            return self._wrap_contact_result(reply, self._prepare_send(
+                phone, pending_text, clarification["original_command"]))
         # Same pair as `_handle_save_contact_number`: the typed table is the
         # store of record, the memory row is compatibility.
         self.memory_agent.save_contact(name, phone=f"+{phone}", source="user")
@@ -361,9 +365,9 @@ class ContactMixin:
         """
         Routes a WhatsApp request.
 
-        Preparing a message is Tier 1 — it opens the chat with the text typed and
-        nothing leaves the machine. Actually sending it is Tier 2 and goes through
-        the approval gate, because it is irreversible and outward-facing.
+        Both "message" and "send" requests open the user's WhatsApp app or Web
+        with a prepared message. MONDAY does not send through an API or claim a
+        send succeeded; the user reviews and sends it in WhatsApp.
         """
         target, text = self._parse_whatsapp_command(command)
         if not target:
@@ -419,23 +423,84 @@ class ContactMixin:
             }
         phone = resolved["phone"]
 
-        # Open the chat with the message typed, and stop there — for both the
-        # text and no-text cases. Tier 1: nothing leaves the machine.
-        #
-        # This used to gate on Tier 2 and then simulate an Enter keypress, and
-        # it did not work. Reported in live use on 2026-08-13: the gate was
-        # approved, the reply said "Opened the chat for +91… and pressed Enter",
-        # and no message was sent. That path was never reliable and could not be
-        # made so — `pyautogui.press("enter")` goes to whatever window has focus
-        # after a fixed 8-second sleep, so WhatsApp loading slowly, a
-        # notification, or the user clicking anywhere sends the keystroke
-        # somewhere else. Nothing here can read WhatsApp back to find out.
-        #
-        # So the honest version is the one the user asked for: type it into the
-        # box and let them press Enter. That is also what the deep link is
-        # designed for — `whatsapp://send?…&text=…` pre-fills deliberately and
-        # declines to send, which is anti-spam design, not an obstacle to route
-        # around. A confirmation prompt is pointless once nothing is transmitted,
-        # so the Tier-2 gate goes with it: it was guarding a keypress that
-        # usually missed.
+        if re.match(r"^\s*send\b", command, re.IGNORECASE):
+            if not text:
+                return {
+                    "success": False,
+                    "error": "NO_MESSAGE",
+                    "message": "What should I send? Include the message text after the recipient.",
+                }
+
         return self.comms_agent.open_whatsapp_chat(phone, text)
+
+    def _handle_send_whatsapp(self, command: str) -> Dict[str, Any]:
+        """Open the signed-in desktop chat, then ask before the final Send click."""
+        # Parse only the command prefix. "prepared", "now", and a trailing
+        # "to Sam" can be literal parts of the approved message.
+        from core.intent_patterns import strip_civilities
+        match = re.fullmatch(
+            r"send\s+(?:(?:a|an|the)\s+)?(?:prepared\s+)?whatsapp(?:\s+message)?\s+now\s+"
+            r"(?:to\s+)?(.+?)\s+(?:saying|say|that says|with text)\s+(.+)",
+            strip_civilities(command, leading_only=True), re.I | re.S,
+        )
+        target, text = (self._clean_wa_target(match[1]), match[2].strip()) if match else ("", "")
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
+            text = text[1:-1].strip()
+        if not target or not text:
+            return {
+                "success": False,
+                "error": "WHATSAPP_MESSAGE_INCOMPLETE",
+                "message": "Include a recipient and exact message, for example: send WhatsApp now to +919876543210 saying hello.",
+            }
+        if re.fullmatch(r"[\d\s\-+().]{4,}", target) and not self.comms_agent.normalise_phone(target):
+            return {
+                "success": False,
+                "error": "BAD_PHONE",
+                "message": f"'{target.strip()}' is not a valid phone number.",
+            }
+        resolved = self._resolve_phone_number(target)
+        if not resolved.get("phone") or resolved["source"] not in {"given directly", "saved contact"}:
+            self.pending_clarification = {
+                "send_now": True,
+                "type": "contact_number_prompt",
+                "step": "get_contact_number",
+                "name": target,
+                "pending_text": text,
+                "original_command": command,
+            }
+            return {
+                "success": False,
+                "error": resolved.get("error", "NO_NUMBER"),
+                "requested_contact": target,
+                "pending_clarification": True,
+                "awaiting_contact_number": True,
+                "message": f"I don't have a phone number for '{target}'. What's their number?",
+            }
+
+        return self._prepare_send(resolved["phone"], text, command)
+
+    def _prepare_send(self, phone, text, command):
+        # Retain the international prefix when passing a normalized number back through validation.
+        phone = "+" + phone.lstrip("+")
+        prepared = self.comms_agent.open_whatsapp_chat(phone, text)
+        if not prepared.get("success"):
+            return prepared
+        if prepared.get("opened_in") != "WhatsApp desktop":
+            return {
+                "success": False,
+                "error": "WHATSAPP_DESKTOP_UNAVAILABLE",
+                "message": "I prepared the message in WhatsApp Web, but sending is supported only through the signed-in WhatsApp desktop app.",
+                "phone": phone,
+                "text": text,
+            }
+        return self.require_tier2_approval(
+            action_name="send WhatsApp message",
+            target=phone,
+            executor="send_whatsapp",
+            executor_kwargs={"phone": phone, "text": text},
+            original_command=command,
+            task_type="communication",
+            agent="comms",
+            detail_lines=[f"Message: {text}", "Check the open WhatsApp desktop chat before you approve."],
+            question="Reply 'yes' to click Send in WhatsApp, or 'no' to leave the draft unsent.",
+        )

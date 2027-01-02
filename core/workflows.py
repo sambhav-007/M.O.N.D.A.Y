@@ -73,11 +73,11 @@ def _addresses(planner, name):
             and name.casefold() in c["name"].casefold()]
 
 
-def _choose(planner, data, who):
+def _choose(planner, data, who, approved=False):
     contacts = _addresses(planner, who)
     data["contacts"] = contacts
     if len(contacts) == 1:
-        return _draft(planner, data, contacts[0])
+        return _draft(planner, data, contacts[0], approved=approved)
     message = "Which recipient? Reply with a number or an email address." if contacts else (
         f"I need an email address for {who}. Nothing has been sent.")
     message += "".join(f"\n{i}. {c['name']} <{c['email']}>" for i, c in enumerate(contacts, 1))
@@ -86,19 +86,28 @@ def _choose(planner, data, who):
                 trace=data["trace"])
 
 
-def _draft(planner, data, recipient):
+def _draft(planner, data, recipient, approved=False):
+    if not approved:
+        return planner._request_write_permission(
+            data.get("command", "draft an email"),
+            "save a local email draft",
+            executor="workflow_draft",
+            payload={"data": data, "recipient": recipient},
+        )
     if cancelled():
         return fail("Stopped before drafting.", "CANCELLED")
     if not all(d.valid() for d in data["docs"]):
         return fail("A source changed. Please run the search again.", "STALE_SOURCE")
     subject = "Summary of " + data["docs"][0].path.name
     body = data.get("body") or f"Hi {recipient['name']},\n\nHere are the key points.\n\n{data['summary']}"
-    result = planner.comms_agent.draft_email(recipient["email"], subject, body, local_only=True)
+    result = planner.comms_agent.draft_email(recipient["email"], subject, body)
     if not result.get("success"):
         return result
+    destination = "Gmail" if result.get("draft_location") == "gmail" else "local staging"
     planner.conversation.draft = dict(data, recipient=recipient, body=body,
                                       subject=subject, draft_id=result["draft_id"])
-    result.update(message=f"Local draft for {recipient['email']}\nSubject: {subject}\n\n{body}\n\n"
+    result.update(message=f"Draft saved to {destination} for {recipient['email']}\n"
+                          f"Subject: {subject}\n\n{body}\n\n"
                           "Nothing sent. Say 'send the draft' to review delivery.",
                   body=body, subject=subject, to=recipient["email"], state="drafted",
                   speech="The draft is ready for review. Nothing was sent.",
@@ -134,7 +143,7 @@ def resume(planner, pending, reply, emit):
     return envelope(reply, result, "workflow")
 
 
-def _documents(planner, command, scope, emit):
+def _documents(planner, command, scope, emit, approved=False):
     if not scope:
         planner.pending_clarification = dict(step="workflow_folder", data={"command": command})
         return dict(success=True, pending_clarification=True, state="waiting",
@@ -175,22 +184,33 @@ def _documents(planner, command, scope, emit):
             text += f"\nOnly in the {d.path.name} excerpt: " + (", ".join(sorted(own - other)[:10]) or "none")
     match = re.search(r"\bdraft (?:an? )?(?:e-?mail|message) (?:to|for) (.+?)[.!?]*$", command, re.I)
     if match:
-        return _choose(planner, dict(docs=docs, summary=text, trace=trace), match[1].strip())
+        return _choose(
+            planner, dict(docs=docs, summary=text, trace=trace, command=command),
+            match[1].strip(), approved=approved,
+        )
     if re.search(r"\b(?:save|make|create) (?:it |this |the comparison )?(?:as )?a note\b", command, re.I):
         if cancelled():
             return fail("Stopped before saving.", "CANCELLED")
-        note = planner.memory_agent.remember("comparison_" + uuid4().hex[:10], text, topic="user_notes")
+        key = "comparison_" + uuid4().hex[:10]
+        if not approved:
+            return planner._request_write_permission(
+                command,
+                "save this summary as a note",
+                executor="workflow_note",
+                payload={"key": key, "text": text, "trace": trace},
+            )
+        note = planner.memory_agent.remember(key, text, topic="user_notes")
         note["trace"] = trace
         return note
     return AgentResult.ok(text, evidence=FileRead(path=str(docs[0].path), bytes_read=docs[0].size),
                           data={"trace": trace, "paths": planner.conversation.references}).as_dict()
 
 
-def dispatch(planner, command, emit):
+def dispatch(planner, command, emit, *, approved=False):
     text = command.lower().strip()
     state = planner.conversation
     from core.pilot import assistant_tools
-    assistant_result = assistant_tools.dispatch(planner, command)
+    assistant_result = assistant_tools.dispatch(planner, command, approved=approved)
     if assistant_result is not None:
         return assistant_result
     from core.dialogue import ordinal_answer
@@ -214,7 +234,7 @@ def dispatch(planner, command, emit):
         if re.search(r"\b(?:in|from|on) (?!my (?:downloads|desktop|documents)\b|downloads\b|desktop\b|documents\b)", text):
             return fail("Choose a folder I can search: Downloads, Desktop or Documents.", "UNKNOWN_FOLDER")
         scope = next((s for s in folders() if re.search(r"\b(?:in|from|on) (?:my )?" + s + r"\b", text)), "")
-        return _documents(planner, command, scope, emit)
+        return _documents(planner, command, scope, emit, approved=approved)
     follow = re.fullmatch(r"(?:please )?(?:summari[sz]e|read) (?:the )?(first|second|third|last)(?: one| file| result)?[.!]?", text)
     if follow:
         try:
@@ -247,10 +267,29 @@ def dispatch(planner, command, emit):
             recipient = choices[0]
         if "recipient" in text:
             changed.pop("body", None)
-            return _choose(planner, changed, re.split(r"\bto\s+", command, flags=re.I)[-1])
+            return _choose(
+                planner, changed, re.split(r"\bto\s+", command, flags=re.I)[-1],
+                approved=approved,
+            )
         friendly = "friend" in text
         greeting = "Hi" if friendly else "Dear"
         closing = "Thanks!" if friendly else "Kind regards"
         changed["body"] = f"{greeting} {recipient['name']},\n\nHere is the summary for your review.\n\n{draft['summary']}\n\n{closing}"
-        return _draft(planner, changed, recipient)
+        return _draft(planner, changed, recipient, approved=approved)
     return None
+
+
+def resume_approved_write(planner, pending):
+    """Resume a pending workflow write using the payload captured before approval."""
+    payload = pending.get("payload", {})
+    if pending.get("executor") == "workflow_draft":
+        return _draft(
+            planner, payload["data"], payload["recipient"], approved=True
+        )
+    if pending.get("executor") == "workflow_note":
+        note = planner.memory_agent.remember(
+            payload["key"], payload["text"], topic="user_notes"
+        )
+        note["trace"] = payload["trace"]
+        return note
+    return fail("I can't safely resume that workflow write.", "UNKNOWN_WRITE_EXECUTOR")

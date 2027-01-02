@@ -144,7 +144,7 @@ def _assert_contract(result: dict, label: str):
     "tool,kwargs",
     [
         ("list_processes", {"limit": 3}),          # succeeds: reads psutil
-        ("toggle_smart_light", {}),                # fails: no IoT implementation
+        ("toggle_smart_light", {}),                # fails safely when no Home Assistant is configured
         ("read_latest_email", {}),                 # fails: Gmail not configured
         ("convert_csv_to_json", {"csv_path": "does_not_exist_xyz.csv"}),
         ("compare_files", {"file1": "nope_a.txt", "file2": "nope_b.txt"}),
@@ -262,11 +262,12 @@ def planner_agents():
 def test_smart_light_no_longer_invents_a_device(registry):
     """
     It used to return `success: True` and "✓ Smart Home IoT: Turned 'Living Room
-    Light' ON." having done no I/O at all — no protocol, no address, no device.
+    Light' ON." having done no I/O at all. The current implementation requires a
+    configured Home Assistant hub and reports missing configuration explicitly.
     """
     res = registry.execute_tool("toggle_smart_light", device_name="Kitchen", state="on")
     assert res["success"] is False
-    assert res["error"] == "NOT_IMPLEMENTED"
+    assert res["error"] == "NOT_CONFIGURED"
     assert "✓" not in res["message"]
 
 

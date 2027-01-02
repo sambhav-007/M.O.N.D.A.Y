@@ -2,7 +2,7 @@
 M.O.N.D.A.Y. — Memory Agent & Persistent Knowledge Matrix
 ===========================================================
 Executes persistent memory storage, recall, and topic clustering:
-  • Persistent SQLite database (`data/memory.db`)
+  • Persistent SQLite database in the current user's local data folder
   • Store & recall user facts ("Remember X")
   • Semantic & TF-IDF recall across memories
   • Integrates Component 2.3 (Memory Clustering) for proactive suggestions

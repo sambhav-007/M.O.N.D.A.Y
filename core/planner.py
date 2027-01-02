@@ -96,7 +96,9 @@ __all__ = [
 # The clarification steps that authorise something irreversible. A clarification
 # on this list may only be resolved by an explicit answer; anything that clears
 # it has to say so out loud.
-_APPROVAL_STEPS = frozenset({"confirm_action", "confirm_send"})
+_APPROVAL_STEPS = frozenset({
+    "confirm_action", "confirm_send", "confirm_write_permission",
+})
 
 # Words that mark a reply as a new topic rather than an answer to the question
 # still on the table. Deliberately broad: a false positive here abandons a
@@ -288,6 +290,7 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
             "terminate_process": self._exec_terminate_process,
             "delete_folder": self._exec_delete_folder,
             "pilot_click": self._exec_pilot_click,
+            "send_whatsapp": self.comms_agent.send_whatsapp_message,
         }
 
         # Boot-up System Context Scanner
@@ -309,26 +312,16 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
 
     def system_boot_scan(self) -> Dict[str, Any]:
         """
-        Gathers system specs, user identity, timestamp, and active files
-        so M.O.N.D.A.Y. is booted up with complete environment context.
+        Gathers basic system specs and user identity without enumerating files.
         """
         import getpass
         import psutil
-        import sys
         from datetime import datetime
-        from pathlib import Path
+        import sys
 
         username = getpass.getuser()
         mem = psutil.virtual_memory()
         cpu_pct = psutil.cpu_percent(interval=0.1)
-
-        from core.desktop_paths import desktop_path
-
-        desktop = desktop_path()
-        documents = Path.home() / "Documents"
-
-        desktop_files = [f.name for f in list(desktop.glob("*"))[:10]] if desktop.exists() else []
-        document_files = [f.name for f in list(documents.glob("*"))[:10]] if documents.exists() else []
 
         # The geolocation skill performs an explicit lookup when requested.
         geo_info = {}
@@ -341,8 +334,6 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
             "memory_free_gb": round(mem.available / (1024 ** 3), 1),
             "memory_total_gb": round(mem.total / (1024 ** 3), 1),
             "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "desktop_files": desktop_files,
-            "document_files": document_files,
             "geo_location": geo_info,
             "city": geo_info.get("city", "Unknown"),
             "country": geo_info.get("country", "Unknown"),
@@ -350,7 +341,7 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
         }
         self.boot_context = boot_data
         location_str = f"{boot_data['city']}, {boot_data['country']}" if geo_info.get("city") else "Local Environment"
-        print(f"🖥️ Boot Context Scanned: User '{username}' | Location: {location_str} | RAM: {boot_data['memory_free_gb']}GB free | Files: {len(desktop_files)} Desktop, {len(document_files)} Docs.")
+        print(f"🖥️ Boot Context Scanned: User '{username}' | Location: {location_str} | RAM: {boot_data['memory_free_gb']}GB free.")
         return boot_data
 
     def _process_command(
@@ -378,6 +369,7 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
         """
         emit = _event_sink(on_event)
         cmd = command.strip()
+        abandon_notice = ""
         client_context = normalize_context(context)
         if not cmd:
             return {"success": False, "error": "Command is empty."}
@@ -412,6 +404,15 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
         pending = self.pending_clarification or {}
         eligible = not any(k in cmd.lower() for k in PROHIBITED_KEYWORDS)
         pilot_request = eligible and pilot.accepts(cmd, state)
+        if (pending.get("step") == "confirm_write_permission"
+                and parse_confirmation(cmd) != "unclear"):
+            return self._resolve_clarification(cmd)
+        if (pending.get("step") == "confirm_write_permission"
+                and (any(k in cmd.lower() for k in _NEW_TOPIC_MARKERS)
+                     or len(cmd.split()) >= 3)):
+            self.pending_clarification = None
+            abandon_notice = self._announce_cancelled_gate(pending)
+            pending = {}
         if pending.get("executor") == "pilot_click":
             if not pilot_request:
                 return self._resolve_clarification(cmd)
@@ -420,19 +421,27 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
         if pilot_request:
             if self.pending_clarification and not pilot.is_exit(cmd):
                 return envelope(cmd, workflows.fail("Resolve the pending prompt before using Pilot."))
-            return pilot.handle(state, cmd, emit, answer=self.conversation.last_answer,
-                                approval=self.require_tier2_approval)
+            if pilot.requires_write_permission(cmd):
+                result = self._request_write_permission(
+                    cmd, "Pilot text entry or routine changes", executor="pilot"
+                )
+                return _prepend_notice(envelope(cmd, result, "pilot"), abandon_notice)
+            direct = pilot.handle(state, cmd, emit, answer=self.conversation.last_answer,
+                                  approval=self.require_tier2_approval)
+            if abandon_notice and isinstance(direct, dict):
+                direct["execution_result"] = _prepend_notice(
+                    direct.get("execution_result", {}), abandon_notice
+                )
+            return direct
 
         if eligible and not pending and pilot.possible_label(cmd, state):
             direct = pilot.handle(state, cmd, emit, implicit=True, approval=self.require_tier2_approval)
             if direct is not None:
                 return direct
 
-        # Step 0: Auto-Memory Extraction & Context Pre-fetching
+        # Step 0: Context pre-fetching. Durable memory changes require an
+        # explicit "remember" request rather than automatic extraction.
         mode = self.conversation
-        if (not mode.private and not dialogue.text_request(cmd)
-                and not self.pending_clarification and not cmd.startswith("/")):
-            self.memory_agent.auto_extract_and_remember(cmd)
         quick = bool(self.pending_clarification) or cmd.lower() in {
             "battery", "health", "time", "date", "what time is it", "my ip"
         }
@@ -445,7 +454,6 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
             })
 
         # Step 0.1: Check for Multi-Turn Pending Clarification State
-        abandon_notice = ""
         if self.pending_clarification is not None:
             cmd_lower = cmd.lower().strip()
             pending = self.pending_clarification
@@ -541,9 +549,10 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
                         plan_result["pending_clarification"] = True
                         plan_result["message"] = (plan_result["trace"][-1]["message"]
                                                   + "\nAfter approval, continue with: " + " → ".join(rest))
-                self.memory_agent.auto_store_conversation_turn(
-                    cmd, str(plan_result.get("message", ""))
-                )
+                if not mode.private:
+                    self.memory_agent.auto_store_conversation_turn(
+                        cmd, str(plan_result.get("message", ""))
+                    )
                 plan_result = _prepend_notice(plan_result, abandon_notice)
                 return {
                     "user_command": cmd,
@@ -639,9 +648,10 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
                 str(tool_result.get("message", "")), tool_result
             )
 
-        # Auto-store conversation turn to SQLite memory.db
+        # Persist transcript turns only after the user opts out of private mode.
         if isinstance(tool_result, dict) and tool_result.get("message"):
-            self.memory_agent.auto_store_conversation_turn(cmd, str(tool_result.get("message", "")))
+            if not mode.private:
+                self.memory_agent.auto_store_conversation_turn(cmd, str(tool_result.get("message", "")))
             self._remember_turn(cmd, str(tool_result.get("message", "")))
 
         output = {
@@ -723,13 +733,148 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
         target = pending.get("target") or pending.get("recipient") or ""
         described = f"{action} → {target}" if target else str(action)
 
-        log_action(str(action), str(target) or "unknown", 2, "cancelled_new_command",
+        tier = int(pending.get("risk_tier", 2))
+        log_action(str(action), str(target) or "unknown", tier, "cancelled_new_command",
                    "planner", {"reason": "user issued a new command instead of answering"})
 
         return (
             f"↩️ Cancelled the pending approval ({described}) — you asked for "
-            f"something else instead. Nothing was sent or run."
+            f"something else instead. Nothing was changed or sent."
         )
+
+    def _request_write_permission(
+        self,
+        command: str,
+        action_name: str,
+        *,
+        executor: str,
+        skill: str = "",
+        slots: Optional[Dict[str, Any]] = None,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Park a bounded write action until the user explicitly approves it."""
+        self.pending_clarification = {
+            "type": "write_permission",
+            "step": "confirm_write_permission",
+            "risk_tier": 1,
+            "action_name": action_name,
+            "executor": executor,
+            "skill": skill,
+            "slots": slots or {},
+            "payload": payload or {},
+            "original_command": command,
+        }
+        log_action(action_name, executor, 1, "awaiting_approval", "planner")
+        return AgentResult.failed(
+            f"Permission needed to {action_name}. Nothing has changed yet. "
+            "Reply 'yes' to continue or 'no' to cancel.",
+            error="AWAITING_WRITE_APPROVAL",
+            data={
+                "pending_clarification": True,
+                "awaiting_write_approval": True,
+                "risk_tier": 1,
+                "action_name": action_name,
+                "speech": f"May I {action_name}? Nothing has changed yet.",
+            },
+        ).as_dict()
+
+    def _resolve_write_permission(
+        self, clarification: Dict[str, Any], reply: str
+    ) -> Dict[str, Any]:
+        """Run only the registered action that was explicitly approved."""
+        self.pending_clarification = None
+        action_name = clarification.get("action_name", "pending write")
+        executor = clarification.get("executor", "")
+        verdict = parse_confirmation(reply)
+        if verdict == "no":
+            log_action(action_name, executor or "unknown", 1, "cancelled_by_user", "planner")
+            result = {
+                "success": True,
+                "executed": False,
+                "cancelled": True,
+                "risk_tier": 1,
+                "action_name": action_name,
+                "message": f"Cancelled — I did not {action_name}.",
+            }
+        elif verdict != "yes":
+            self.pending_clarification = clarification
+            result = {
+                "success": False,
+                "pending_clarification": True,
+                "awaiting_write_approval": True,
+                "risk_tier": 1,
+                "action_name": action_name,
+                "message": f"Should I {action_name}? Reply 'yes' or 'no'.",
+            }
+        else:
+            log_action(action_name, executor or "unknown", 1, "approved_by_user", "planner")
+            if executor == "skill":
+                skill = self.router.registry.get(clarification.get("skill", ""))
+                if skill is None or not skill.requires_write_approval or skill.tier != 1:
+                    result = AgentResult.failed(
+                        "I can't safely resume that action.", error="SKILL_NOT_RUNNABLE"
+                    ).as_dict()
+                else:
+                    slots = clarification.get("slots", {})
+                    error = skill.input_error(slots, clarification.get("original_command", ""))
+                    if error:
+                        result = AgentResult.failed(error, error="NEEDS_INPUT").as_dict()
+                    else:
+                        from core.providers import switch
+                        if not skill.offline and not switch("MONDAY_WEB", True):
+                            result = AgentResult.failed(
+                                "Online skills are disabled.", error="WEB_OFF"
+                            ).as_dict()
+                        else:
+                            started = monotonic()
+                            result = skill.handler(
+                                _command=clarification.get("original_command", ""), **slots
+                            )
+                            metric("tool_ms", round((monotonic() - started) * 1000))
+                            if isinstance(result, dict):
+                                result.setdefault("routed_by", "user_approved")
+                                result.setdefault("skill", skill.name)
+            elif executor == "workflow":
+                result = workflows.dispatch(
+                    self, clarification.get("original_command", ""), _event_sink(None),
+                    approved=True,
+                )
+            elif executor in {"workflow_draft", "workflow_note"}:
+                result = workflows.resume_approved_write(self, clarification)
+            elif executor == "pilot":
+                pilot_result = pilot.handle(
+                    self.conversation.pilot,
+                    clarification.get("original_command", ""),
+                    _event_sink(None),
+                    answer=self.conversation.last_answer,
+                    approval=self.require_tier2_approval,
+                )
+                result = pilot_result.get("execution_result", pilot_result)
+            else:
+                result = AgentResult.failed(
+                    "I can't safely resume that action.", error="UNKNOWN_WRITE_EXECUTOR"
+                ).as_dict()
+
+            if result is None:
+                result = AgentResult.failed(
+                    "The approved action could not be resumed.", error="WRITE_RESUME_FAILED"
+                ).as_dict()
+            if isinstance(result, dict):
+                result.setdefault("approved_by_user", True)
+                result.setdefault("risk_tier", 1)
+
+        return {
+            "user_command": reply,
+            "clarification_resumed": True,
+            "intent_classification": {
+                "predicted_intent": "write_permission",
+                "confidence": 1.0,
+                "llm_fallback": False,
+                "clo": "CLO04",
+            },
+            "rl_routing": {"strategy": "write_permission", "clo": "CLO05"},
+            "execution_result": result,
+        }
 
     def _exec_pilot_click(self, snapshot):
         return pilot.handle(self.conversation.pilot, "approved click", _event_sink(None),
@@ -738,9 +883,9 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
     def _resolve_clarification(self, user_response: str) -> Dict[str, Any]:
         """Resumes a paused task using the user's answer.
 
-        Three kinds of pause exist, and each is owned by the module that created
-        it: a Tier-2 approval gate, a request for a contact's phone number, and
-        an email conversation. This method decides which, and nothing else — the
+        Pending pauses are owned by the module that created them: write and
+        Tier-2 approvals, a guessed skill, a contact lookup, or an email
+        conversation. This method decides which, and nothing else — the
         200 lines of email steps that used to sit inline are in `EmailMixin`,
         next to the code that opens them.
         """
@@ -753,6 +898,8 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
 
         if c_step == "confirm_action":
             return self._resolve_tier2_approval(clarification, raw_ans)
+        if c_step == "confirm_write_permission":
+            return self._resolve_write_permission(clarification, raw_ans)
         if c_step == "confirm_llm_skill":
             return self._resolve_llm_proposal(clarification, raw_ans)
         if c_step == "get_contact_number":
@@ -1046,6 +1193,26 @@ class MasterPlanner(Sessions, EmailMixin, ContactMixin, Tier2Mixin):
                 if error:
                     return AgentResult.failed(error, error="NEEDS_INPUT").as_dict()
             return self._propose_llm_skill(command, decision)
+
+        if decision.skill.requires_write_approval and decision.skill.tier == 1:
+            if decision.skill.required:
+                error = decision.skill.input_error(decision.slots, command)
+                if error:
+                    return AgentResult.failed(error, error="NEEDS_INPUT").as_dict()
+            action = decision.skill.description or decision.skill.name.replace("_", " ")
+            if decision.skill.name == "start_meeting_recording":
+                retention = ("save the WAV after stopping" if "keep audio" in command.casefold()
+                             else "delete temporary audio after stopping")
+                action = f"record the microphone with everyone's consent and {retention}"
+            if decision.skill.name in {"toggle_smart_light", "control_home_assistant_device"}:
+                action = f"ask Home Assistant to {command}"
+            return self._request_write_permission(
+                command,
+                action,
+                executor="skill",
+                skill=decision.skill.name,
+                slots=dict(decision.slots),
+            )
 
         # `_command` carries the original text alongside the captured slots.
         # Several handlers need it to delegate to logic that parses the whole

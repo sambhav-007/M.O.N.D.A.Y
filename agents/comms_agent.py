@@ -1,10 +1,11 @@
 """
 M.O.N.D.A.Y. — Communication Agent
 ===================================
-Executes email drafting and desktop notification dispatch:
+Executes email/WhatsApp communication and desktop notification dispatch:
   • Drafts emails with clear preview
+  • Opens WhatsApp chats in the desktop app or WhatsApp Web
   • Sends desktop OS notifications
-  • Tier 2 gating for actual external transmission
+  • Tier 2 gating for external message transmission
 """
 
 from __future__ import annotations
@@ -14,10 +15,11 @@ import smtplib
 from email.message import EmailMessage
 from datetime import datetime
 from pathlib import Path
+import time
 from typing import Any, Dict, List, Optional
 
-from core.config import STAGING_DIR
-from core.contracts import AgentResult, HttpResponse, TaskQueued
+from core.config import CALENDAR_PATH, STAGING_DIR
+from core.contracts import AgentResult, HttpResponse, SystemQuery, TaskQueued
 from core.security import evaluate_action_permission, log_action
 
 
@@ -347,9 +349,17 @@ class CommunicationAgent:
     def __init__(self) -> None:
         self.name = "CommunicationAgent"
 
-    def draft_email(self, to_email: str, subject: str, body: str, *, local_only: bool = False) -> Dict[str, Any]:
+    def draft_email(
+        self,
+        to_email: str,
+        subject: str,
+        body: str,
+        *,
+        local_only: bool = False,
+        open_in_browser: bool = False,
+    ) -> Dict[str, Any]:
         """
-        Creates an email draft (Tier 1 autonomous action — drafting is reversible).
+        Saves a local draft, optionally opening Gmail's compose page in the browser.
         """
         from uuid import uuid4
         from core.providers import request_state, switch
@@ -379,14 +389,79 @@ class CommunicationAgent:
             pass
 
         state = request_state.get()
-        if local_only or (state and state.private) or not switch("MONDAY_GMAIL_DRAFTS"):
+        if open_in_browser and state and state.private and not local_only:
+            return AgentResult.failed(
+                "Private mode is on. I saved a local copy but did not open Gmail. "
+                "Turn private mode off to use the signed-in browser.",
+                error="PRIVATE_MODE",
+                data={"draft_id": draft_id if local_saved else None,
+                      "draft_location": "local" if local_saved else "none",
+                      "local_draft_saved": local_saved,
+                      "file_path": str(draft_file) if local_saved else None,
+                      "to": to_email, "subject": subject},
+            ).as_dict()
+
+        if local_only or (state and state.private):
             if not local_saved:
                 return AgentResult.failed("Could not save the local draft.", error="DRAFT_FAILED").as_dict()
             log_action("draft_email", draft_id, 1, "success", self.name)
             return AgentResult.ok(
                 "Draft saved locally. Nothing sent.",
                 evidence=FileWritten(path=str(draft_file), bytes_written=draft_file.stat().st_size),
-                data=dict(draft_id=draft_id, local_draft_saved=True, file_path=str(draft_file),
+                data=dict(draft_id=draft_id, draft_location="local", local_draft_saved=True,
+                          file_path=str(draft_file),
+                          to=to_email, subject=subject),
+            ).as_dict()
+
+        if open_in_browser:
+            if not local_saved:
+                return AgentResult.failed("Could not save the local recovery copy.", error="DRAFT_FAILED").as_dict()
+            from urllib.parse import urlencode
+            import webbrowser
+
+            gmail_url = "https://mail.google.com/mail/?"
+            gmail_url += urlencode({"view": "cm", "fs": "1", "to": to_email,
+                                    "su": subject, "body": body})
+            try:
+                browser_launched = webbrowser.open(gmail_url)
+            except (OSError, webbrowser.Error) as exc:
+                return AgentResult.failed(
+                    f"The local draft is saved, but I couldn't open Gmail in your browser: {exc}",
+                    error="GMAIL_BROWSER_UNAVAILABLE",
+                    evidence=FileWritten(path=str(draft_file), bytes_written=draft_file.stat().st_size),
+                    data={"draft_id": draft_id, "draft_location": "local",
+                          "local_draft_saved": True, "gmail_compose_url": gmail_url,
+                          "file_path": str(draft_file), "to": to_email, "subject": subject},
+                ).as_dict()
+            if not browser_launched:
+                return AgentResult.failed(
+                    "The local draft is saved, but Windows did not open the Gmail composer.",
+                    error="GMAIL_BROWSER_UNAVAILABLE",
+                    evidence=FileWritten(path=str(draft_file), bytes_written=draft_file.stat().st_size),
+                    data={"draft_id": draft_id, "draft_location": "local",
+                          "local_draft_saved": True, "gmail_compose_url": gmail_url,
+                          "file_path": str(draft_file), "to": to_email, "subject": subject},
+                ).as_dict()
+            log_action("draft_email", to_email, 1, "success", self.name,
+                       {"destination": "browser_compose"})
+            return AgentResult.ok(
+                "Opened a pre-filled Gmail composer in your default browser. "
+                "Sign in if prompted, review it, and press Send yourself. Nothing was sent.",
+                evidence=FileWritten(path=str(draft_file), bytes_written=draft_file.stat().st_size),
+                data={"draft_id": draft_id, "draft_location": "browser",
+                      "local_draft_saved": True, "gmail_compose_url": gmail_url,
+                      "file_path": str(draft_file), "to": to_email, "subject": subject},
+            ).as_dict()
+
+        if not switch("MONDAY_GMAIL_DRAFTS"):
+            if not local_saved:
+                return AgentResult.failed("Could not save the local draft.", error="DRAFT_FAILED").as_dict()
+            log_action("draft_email", draft_id, 1, "success", self.name)
+            return AgentResult.ok(
+                "Draft saved locally. Nothing sent.",
+                evidence=FileWritten(path=str(draft_file), bytes_written=draft_file.stat().st_size),
+                data=dict(draft_id=draft_id, draft_location="local", local_draft_saved=True,
+                          file_path=str(draft_file),
                           to=to_email, subject=subject),
             ).as_dict()
 
@@ -414,6 +489,7 @@ class CommunicationAgent:
             return {
                 "success": True,
                 "draft_id": cloud_draft_id,
+                "draft_location": "gmail",
                 "to": to_email,
                 "subject": subject,
                 "body_preview": body[:120] + "..." if len(body) > 120 else body,
@@ -431,6 +507,7 @@ class CommunicationAgent:
             return {
                 "success": False,
                 "draft_id": draft_id if local_saved else None,
+                "draft_location": "local" if local_saved else "none",
                 "local_draft_saved": local_saved,
                 "to": to_email,
                 "subject": subject,
@@ -573,28 +650,7 @@ class CommunicationAgent:
         }
 
     # ── WhatsApp ─────────────────────────────────────────────────────────────
-    #
-    # WhatsApp has no API that a desktop script may send through. The official
-    # deep link (whatsapp://send?phone=…&text=…) opens the chat with the message
-    # already typed, but deliberately does not send it — that is anti-spam design,
-    # not something to code around.
-    #
-    # `open_whatsapp_chat()` is therefore the only behaviour: prepare the message,
-    # the user presses Enter. Tier 1 — nothing leaves the machine.
-    #
-    # There used to be a second one, `send_whatsapp_now()`, which simulated the
-    # Enter keypress behind the Tier-2 gate. **It is gone, because it did not
-    # work.** Reported from live use on 2026-08-13: the gate was approved, the
-    # reply read "Opened the chat for +91… and pressed Enter", and nothing was
-    # sent. It could not be repaired — `pyautogui.press("enter")` fires after a
-    # fixed 8-second sleep into whatever window happens to hold focus, so a slow
-    # WhatsApp launch, a notification, or one click anywhere sends the keystroke
-    # elsewhere; and nothing here can read WhatsApp back to notice. A Tier-2
-    # prompt guarding a keypress that usually misses is worse than no feature: it
-    # asks the user to authorise something, then reports having done it.
-    #
-    # Do not reintroduce it. If WhatsApp ever exposes a real send API, that is a
-    # different function with real evidence behind it.
+    # Desktop submission is a separate, approved operation.
 
     # The WHOLE string must be a phone number — digits with optional +, spaces,
     # dashes, dots or parentheses. Anchored deliberately. A space after the '+'
@@ -677,8 +733,7 @@ class CommunicationAgent:
 
     def open_whatsapp_chat(self, phone: str, text: str = "") -> Dict[str, Any]:
         """
-        Opens the WhatsApp chat for `phone` with `text` pre-typed. Does NOT send.
-        Tier 1 — nothing is transmitted; the user still has to press Enter.
+        Opens a desktop chat or WhatsApp Web with `text` prepared. Does NOT send.
         """
         number = self.normalise_phone(phone)
         if not number:
@@ -692,21 +747,29 @@ class CommunicationAgent:
             }
 
         url = self._whatsapp_url(number, text)
+        from urllib.parse import urlencode
+        import webbrowser
+        web_url = "https://web.whatsapp.com/send?" + urlencode(
+            {"phone": number, "text": text}
+        )
+        launch_target = "WhatsApp Web"
         try:
             import sys
             if sys.platform == "win32":
-                os.startfile(url)  # noqa: S606 - a whatsapp: deep link, not a shell command
+                try:
+                    os.startfile(url)  # noqa: S606 - a deep link, not a shell command
+                    launch_target = "WhatsApp desktop"
+                except OSError:
+                    if not webbrowser.open(web_url):
+                        raise OSError("the default browser did not open WhatsApp Web")
             else:
-                import webbrowser
-                from urllib.parse import quote
-                webbrowser.open(
-                    f"https://wa.me/{number}" + (f"?text={quote(text)}" if text else "")
-                )
-        except Exception as e:
+                if not webbrowser.open(web_url):
+                    raise OSError("the default browser did not open WhatsApp Web")
+        except (OSError, webbrowser.Error) as e:
             return {
                 "success": False,
                 "error": str(e),
-                "message": f"Couldn't open WhatsApp for {number}: {e}",
+                "message": f"Couldn't open WhatsApp for +{number}: {e}",
             }
 
         log_action("open_whatsapp_chat", number, 1, "success", self.name)
@@ -717,19 +780,75 @@ class CommunicationAgent:
                 "text": text,
                 "message_sent": False,
                 "message": (
-                    f'✓ Typed "{text}" into the chat for +{number}. '
-                    f"Press Enter there to send."
+                    f"{launch_target} was opened for +{number} with the message prepared. "
+                    "Sign in if prompted, review the recipient and text, then press Send. "
+                    "MONDAY did not send it."
                 ),
-                "speech": "It's typed in the chat. Press Enter to send.",
+                "speech": (
+                    "The chat is prepared. Sign in if asked, review it, and press Send "
+                    "when you're ready. I did not send the message."
+                ),
+                "opened_in": launch_target,
             }
         return {
             "success": True,
             "phone": number,
             "text": "",
             "message_sent": False,
-            "message": f"✓ Opened the WhatsApp chat for +{number}.",
+            "message": (
+                f"{launch_target} was opened for +{number}. Sign in if prompted. "
+                "No message was sent."
+            ),
             "speech": "Opened the chat.",
+            "opened_in": launch_target,
         }
+
+    def send_whatsapp_message(self, phone: str, text: str) -> Dict[str, Any]:
+        """Click Send only when WhatsApp Desktop exposes the exact prepared text."""
+        import sys
+        if sys.platform != "win32":
+            return AgentResult.unsupported("send a WhatsApp message through WhatsApp Desktop on this platform").as_dict()
+        number = self.normalise_phone(phone)
+        message = str(text or "").strip()
+        if not number or not message:
+            return AgentResult.failed("A valid recipient and non-empty message are required.",
+                                      error="WHATSAPP_MESSAGE_INCOMPLETE").as_dict()
+        attempted = False
+        try:
+            from core.pilot.windows import Desktop
+            from core.pilot.whatsapp import submit
+            from core.pilot import _LOCK
+            if not _LOCK.acquire(blocking=False):
+                raise ValueError("Pilot is busy.")
+            try:
+                with Desktop() as desktop:
+                    desktop.attach("whatsapp")
+                    observed = submit(desktop, number, message)
+                    attempted = True
+            finally:
+                _LOCK.release()
+        except Exception as exc:
+            if not attempted:
+                log_action("send_whatsapp", number, 2, "failed", self.name, {"error": type(exc).__name__})
+                return AgentResult.failed(
+                    str(exc) if isinstance(exc, ValueError) else "I could not verify the WhatsApp desktop chat.",
+                    error="WHATSAPP_DESKTOP_SEND_FAILED",
+                    data={"phone": number, "message_sent": False, "delivery_confirmed": False},
+                ).as_dict()
+            observed = False
+
+        log_action("send_whatsapp", number, 2, "observed" if observed else "unverified", self.name)
+        if not observed:
+            return AgentResult.failed(
+                "Send was attempted. Check the chat before retrying. The outcome is unknown.",
+                error="WHATSAPP_SEND_UNVERIFIED",
+                data={"phone": number, "message_sent": "unknown", "delivery_confirmed": False},
+            ).as_dict()
+        return AgentResult.ok(
+            f"WhatsApp cleared the draft and shows the message in +{number}'s chat. Delivery is unconfirmed.",
+            evidence=SystemQuery(source="WhatsApp Desktop UI Automation", detail="draft cleared and message appeared"),
+            data={"phone": number, "message_sent": True, "delivery_confirmed": False},
+        ).as_dict()
 
     #: The popup script. Note that it reads its two strings from the environment
     #: rather than having them pasted into it: this used to be an f-string, and
@@ -790,8 +909,8 @@ class CommunicationAgent:
         ).as_dict()
 
     def schedule_calendar_event(self, title: str, start_time: str, duration_mins: int = 30) -> Dict[str, Any]:
-        """Schedules a calendar event and persists it to data/calendar.json."""
-        cal_path = Path("data/calendar.json")
+        """Schedules a calendar event in the current user's local data folder."""
+        cal_path = CALENDAR_PATH
         cal_path.parent.mkdir(parents=True, exist_ok=True)
         events = []
         if cal_path.exists():
@@ -820,7 +939,7 @@ class CommunicationAgent:
 
     def get_upcoming_events(self, limit: int = 5) -> Dict[str, Any]:
         """Retrieves upcoming scheduled calendar events."""
-        cal_path = Path("data/calendar.json")
+        cal_path = CALENDAR_PATH
         if not cal_path.exists():
             return {"success": True, "events": [], "message": "✓ Calendar is clear (0 upcoming events)."}
 
@@ -851,7 +970,7 @@ class CommunicationAgent:
         if not creds:
             return AgentResult.not_configured(
                 "Reading email",
-                needs="Google OAuth credentials — see GOOGLE_OAUTH_SETUP.md",
+                needs="Google OAuth credentials — see docs/GOOGLE_OAUTH_SETUP.md",
             ).as_dict()
 
         try:

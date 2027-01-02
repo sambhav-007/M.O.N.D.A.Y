@@ -52,7 +52,24 @@ class DocumentAgent:
                 full_text = "\n".join(pages_text)
                 return True, full_text, ""
 
-            elif ext in [".txt", ".md", ".csv", ".json", ".py", ".ts", ".js", ".log", ".html"]:
+            elif ext == ".docx":
+                from xml.etree import ElementTree
+                from zipfile import ZipFile
+
+                with ZipFile(path) as archive:
+                    part = archive.getinfo("word/document.xml")
+                    if part.file_size > 32 * 1024 * 1024:
+                        return False, "", "The DOCX document body exceeds 32 MiB."
+                    body = archive.read(part)
+                if b"<!DOCTYPE" in body or b"<!ENTITY" in body:
+                    return False, "", "Unsupported DOCX XML declaration."
+                root = ElementTree.fromstring(body)
+                ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+                paragraphs = ("".join(node.text or "" for node in para.iter(ns + "t"))
+                              for para in root.iter(ns + "p"))
+                return True, "\n".join(paragraphs), ""
+
+            elif ext in [".txt", ".rst", ".md", ".csv", ".json", ".py", ".ts", ".js", ".log", ".html"]:
                 with open(path, "r", encoding="utf-8", errors="ignore") as f:
                     return True, f.read(), ""
             else:
@@ -143,7 +160,7 @@ class DocumentAgent:
 
             for number, (location, chunk, digest) in enumerate(retrieval.passages(text), 1):
                 all_chunks.append(chunk)
-                chunk_sources.append((path.name, number, location, digest))
+                chunk_sources.append((path, number, location, digest))
 
         if not all_chunks:
             return AgentResult.failed("No valid documents found for search.", error="NO_DOCUMENTS").as_dict()
@@ -155,9 +172,9 @@ class DocumentAgent:
         for idx in top_indices:
             score = float(similarities[idx])
             if score > 0.05:
-                doc_name, chunk_num, location, digest = chunk_sources[idx]
+                doc_path, chunk_num, location, digest = chunk_sources[idx]
                 results.append({
-                    "document": doc_name,
+                    "document": doc_path.name, "path": str(doc_path),
                     "chunk": chunk_num,
                     "relevance_score": round(score, 4),
                     "excerpt": retrieval.relevant(all_chunks[idx], query),

@@ -305,18 +305,8 @@ class ToolRegistry:
         )
 
         # ── Category 5: IoT / Smart Home ────────────────────────────────────────
-        # There is no implementation behind this pillar. The previous
-        # `toggle_smart_light` took a device name and a state, performed no I/O of
-        # any kind — no protocol, no address, no device — and returned
-        # `{"success": True, "message": "✓ Smart Home IoT: Turned 'Living Room
-        # Light' ON."}`. It was the entirety of "Pillar 5: IoT & Smart Home
-        # Automation".
-        #
-        # It is kept registered, and honest, rather than deleted: the planner
-        # routes "turn on the light" here, and an unregistered tool would answer
-        # "Tool not found in registry", which tells the user nothing about why.
-        # Real support needs a hub to talk to — Home Assistant's REST API, MQTT,
-        # or a vendor cloud — and a device to talk about.
+        # This uses Home Assistant's REST API when the user has configured a
+        # local hub and token. The skill asks for approval before reaching it.
         def toggle_smart_light(device_name: str = "Living Room Light", state: str = "on") -> Dict[str, Any]:
             from core.smart_home import HomeAssistantClient
 
@@ -329,6 +319,22 @@ class ToolRegistry:
             "Toggle a Home Assistant light entity when MONDAY_HA_URL and MONDAY_HA_TOKEN are configured.",
             toggle_smart_light,
             {"device_name": "str", "state": "str ('on' or 'off')"},
+        )
+
+        def control_home_assistant(domain: str = "", device_name: str = "", service: str = "") -> Dict[str, Any]:
+            from core.smart_home import HomeAssistantClient
+
+            entity_id = device_name if "." in device_name else (
+                f"{domain}.{device_name.strip().lower().replace(' ', '_')}"
+            )
+            return HomeAssistantClient().control(domain, entity_id, service)
+
+        self.register_tool(
+            "control_home_assistant",
+            "iot",
+            "Perform one allowlisted Home Assistant service on a named entity.",
+            control_home_assistant,
+            {"domain": "str", "device_name": "str", "service": "str"},
         )
 
         # ── Category 6: Live Zero-Auth Public REST APIs ──────────────────────────

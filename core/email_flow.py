@@ -155,6 +155,7 @@ class EmailMixin:
                 "to_email": clarification["to_email"],
                 "subject": subject_val,
                 "body": None,
+                "browser_compose": clarification.get("browser_compose", False),
                 "original_command": clarification.get("original_command", "")
             }
             return {
@@ -175,7 +176,37 @@ class EmailMixin:
             subject_val = clarification.get("subject", "Automated Assistant Request")
             self.pending_clarification = None  # Clear wizard state
 
-            res = self.comms_agent.draft_email(to_email, subject_val, body_val)
+            res = self.comms_agent.draft_email(
+                to_email, subject_val, body_val,
+                open_in_browser=bool(clarification.get("browser_compose")),
+            )
+            if not res.get("success"):
+                return {
+                    "user_command": user_response,
+                    "clarification_resumed": True,
+                    "intent_classification": {
+                        "predicted_intent": "communication",
+                        "confidence": 1.0,
+                        "llm_fallback": False,
+                        "clo": "CLO04",
+                    },
+                    "rl_routing": {"strategy": "email_wizard_complete", "clo": "CLO05"},
+                    "execution_result": res,
+                }
+            if res.get("draft_location") == "browser":
+                return {
+                    "user_command": user_response,
+                    "clarification_resumed": True,
+                    "intent_classification": {
+                        "predicted_intent": "communication",
+                        "confidence": 1.0,
+                        "llm_fallback": False,
+                        "clo": "CLO04",
+                    },
+                    "rl_routing": {"strategy": "email_wizard_complete", "clo": "CLO05"},
+                    "execution_result": res,
+                }
+            destination = "Gmail" if res.get("draft_location") == "gmail" else "local staging"
 
             # Hand straight over to the send confirmation instead of stopping
             # at a draft the user then has no way to send.
@@ -202,9 +233,10 @@ class EmailMixin:
                     "to": to_email,
                     "subject": subject_val,
                     "body": body_val,
+                    "draft_location": res.get("draft_location", "none"),
                     "gmail_compose_url": res.get("gmail_compose_url"),
                     "message": (
-                        f"📧 Draft ready.\n"
+                        f"📧 Draft saved to {destination}.\n"
                         f"  To      : {to_email}\n"
                         f"  Subject : {subject_val}\n"
                         f"  Body    : {preview}\n\n"
@@ -384,6 +416,9 @@ class EmailMixin:
         # Persist the draft before the Tier-2 send, so a composed message
         # survives an unconfigured or failing transport.
         draft_res = self.comms_agent.draft_email(recipient, subject, body)
+        if not draft_res.get("success"):
+            return draft_res
+        destination = "Gmail" if draft_res.get("draft_location") == "gmail" else "local staging"
 
         # Sending is irreversible, so ALWAYS confirm — deliberately ignoring
         # `user_approved` here. The UI posts user_approved=true on every command,
@@ -407,8 +442,9 @@ class EmailMixin:
             "subject": subject,
             "body": body,
             "draft_id": draft_res.get("draft_id"),
+            "draft_location": draft_res.get("draft_location", "none"),
             "message": (
-                f"📧 Draft ready.\n"
+                f"📧 Draft saved to {destination}.\n"
                 f"  To      : {recipient}\n"
                 f"  Subject : {subject}\n"
                 f"  Body    : {preview}\n\n"
@@ -440,7 +476,11 @@ class EmailMixin:
         decided by whichever keyword list matched first. One copy now, and it
         keeps the branch that refuses to invent an address.
         """
-        to_match = re.search(r'to\s+([^\s,"]+(?:\s+[^\s,"]+)?)', command, re.IGNORECASE)
+        to_match = re.search(
+            r'\bto\s+(.+?)(?=\s+(?:subject|body|message|content)\b|$)',
+            command,
+            re.IGNORECASE,
+        )
         raw_target = to_match.group(1).strip() if to_match else ""
 
         if not raw_target:
@@ -494,8 +534,8 @@ class EmailMixin:
                     "target_name": raw_target,
                     "message": (
                         f"🔒 Contact Unresolved: I couldn't find an email address "
-                        f"for '{raw_target}' in local contacts or memory. What is "
-                        f"{raw_target}'s email address?"
+                        f"for '{raw_target}' in local contacts or memory. Please "
+                        "give me the exact address, such as name@example.com."
                     ),
                 }
 
@@ -506,6 +546,7 @@ class EmailMixin:
             "subject": None,
             "body": None,
             "original_command": command,
+            "browser_compose": True,
         }
         return {
             "success": True,

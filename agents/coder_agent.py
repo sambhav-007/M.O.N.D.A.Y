@@ -19,9 +19,9 @@ from typing import Any, Dict, Tuple
 
 from core.contracts import AgentResult, ProcessExit
 from core.sandbox import run_python_script
+from core.config import SCRATCH_DIR
 from core.security import log_action
 
-SCRATCH_DIR = Path("data") / "scratch"
 SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
 
 PLUGIN_DIR = Path("data") / "plugins"

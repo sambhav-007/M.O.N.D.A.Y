@@ -248,7 +248,7 @@ def test_an_uncoercible_value_drops_the_argument_not_the_call(registry):
 def test_a_pattern_match_never_consults_the_model(registry):
     """Stage 3 must not be able to change what stage 1 already decided.
 
-    This is the property that keeps `DEMO.md` offline and the Tier-2 gate exact,
+    This is the property that keeps `docs/DEMO.md` offline and the Tier-2 gate exact,
     and it is worth asserting on the *call*, not on the outcome: a stage 3 that
     ran and was ignored would still cost a user seconds and a socket.
     """
@@ -898,6 +898,7 @@ def test_the_planner_hands_the_stage_what_the_memory_agent_found(planner, monkey
     """The wiring, end to end — the part a unit test of `memory_context` cannot
     see, and the part that would have been cut with the old path."""
     planner.pending_clarification = None
+    planner.conversation.private = False
     _unsure_classifier(monkeypatch)
     monkeypatch.setattr(
         planner.memory_agent, "get_contextual_memories",
@@ -940,6 +941,11 @@ def test_another_model_is_used_when_the_preferred_one_is_absent():
     assert _first_present(PREFERRED_MODELS, ["llama3.2:3b"]) == "llama3.2:3b"
     assert _first_present(PREFERRED_MODELS, ["llama3.1:8b"]) == "llama3.1:8b"
     assert _first_present(PREFERRED_MODELS, ["llama3.2:1b"]) == "llama3.2:1b"
+
+
+def test_installed_qwen_is_used_if_no_evaluated_llama_is_available():
+    assert _first_present(PREFERRED_MODELS, ["qwen2.5:7b"]) == "qwen2.5:7b"
+    assert _first_present(PREFERRED_MODELS, ["qwen3.6:latest", "qwen2.5:7b"]) == "qwen2.5:7b"
 
 
 def test_a_deliberate_quantisation_still_counts():
